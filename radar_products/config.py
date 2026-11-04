@@ -78,10 +78,14 @@ RADAR_OVERLAY_INTERPOLATION = "bilinear"
 QC_ENABLED = True
 QC_NOISE_SQI_MIN = 0.50
 QC_NOISE_DBZ_MAX = 20.0
-QC_CLUTTER_RHOHV_MAX = 0.87
+QC_CLUTTER_RHOHV_MAX = 0.85
 QC_CLUTTER_DBZ_MAX = 30.0
 QC_BIO_ZDR_MIN = 4.0
 QC_BIO_RHOHV_MAX = 0.85
+# Biological scatterers (insects, birds) are weak.  Without a ceiling this
+# rule also removed strong echo, because hail and mixed-phase cores show
+# high ZDR with depressed RhoHV -- the same signature as insects.
+QC_BIO_DBZ_MAX = 25.0
 QC_DESPECKLE = True
 QC_DESPECKLE_MIN_NEIGHBOURS = 1
 QC_DESPECKLE_DBZ_MAX = 30.0

@@ -43,6 +43,7 @@ import numpy as np
 from scipy.ndimage import convolve
 
 from radar_products.config import (
+    QC_BIO_DBZ_MAX,
     QC_BIO_RHOHV_MAX,
     QC_BIO_ZDR_MIN,
     QC_CLUTTER_DBZ_MAX,
@@ -61,6 +62,7 @@ DEFAULT_THRESHOLDS = {
     "clutter_dbz_max": QC_CLUTTER_DBZ_MAX,
     "bio_zdr_min": QC_BIO_ZDR_MIN,
     "bio_rhohv_max": QC_BIO_RHOHV_MAX,
+    "bio_dbz_max": QC_BIO_DBZ_MAX,
     "despeckle": QC_DESPECKLE,
     "despeckle_min_neighbours": QC_DESPECKLE_MIN_NEIGHBOURS,
     "despeckle_dbz_max": QC_DESPECKLE_DBZ_MAX,
@@ -193,7 +195,8 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None):
             zdr = _as_float(zdr_slice["field"])
             rho = _as_float(rho_slice["field"])
             bad = valid & np.isfinite(zdr) & np.isfinite(rho) \
-                & (zdr > th["bio_zdr_min"]) & (rho < th["bio_rhohv_max"])
+                & (zdr > th["bio_zdr_min"]) & (rho < th["bio_rhohv_max"]) \
+                & (dbz < th["bio_dbz_max"])
             keep &= ~bad
             counts["removed_biological"] = int(bad.sum())
 
