@@ -80,6 +80,16 @@ def read_rainbow_cmax(path):
         datamap.get("@depth", "8"),
     )
     field = np.ma.masked_less(np.ma.masked_invalid(field), MISSING_VALUE_THRESHOLD)
+    # Rainbow radarpicture rows run north-to-south: the <projection>
+    # declares lat_ul (north edge) first, so datamap row 0 is the north
+    # edge. y_km below ascends south-to-north, so without this flip the
+    # vendor product renders mirrored (verified 13 Nov 2026 on
+    # 2026111301400000dBZ.cmax: as stored, the >=20 dBZ echo mass sat
+    # north of the radar, 16,744 gates vs 243 south, while the plotter
+    # CMAX, Sidarma and Himawari all put it south; qc_validate's
+    # flipped-y orientation also wins, corr 0.94). Applies to the
+    # CMAX/CAPPI/PPI product types this loader serves.
+    field = field[::-1, :]
     resolution_km = float(product_data.get("viewparams", {}).get("disphorres", "@0.2").replace("@", ""))
     size_y, size_x = field.shape
     extent = (
