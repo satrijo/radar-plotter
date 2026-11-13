@@ -11,7 +11,7 @@ Resolution order:
 import os
 import subprocess
 
-FALLBACK_VERSION = "c7a0c18"
+FALLBACK_VERSION = "6077620"
 
 
 def get_version():
