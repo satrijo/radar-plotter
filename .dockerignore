@@ -5,3 +5,5 @@ __pycache__
 output
 data
 cache
+# Never bake credentials into the image (audit F-02).
+.env

@@ -1,6 +1,6 @@
 import numpy as np
 
-from radar_products.field_specs import apply_field_spec, field_spec
+from radar_products.field_specs import apply_field_spec, field_spec, make_field_colormap
 
 
 def test_velocity_uses_velocity_units_and_range():
@@ -25,3 +25,12 @@ def test_sri_preserves_rain_rate_semantics():
     assert product["value_units"] == "mm/h"
     assert product["value_name"] == "Rain rate"
     assert product["peak_value"] == 4.0
+
+
+def test_dbz_colormap_uses_distinct_over_colour():
+    # Audit F-05: values above 75 dBZ must use the magenta over colour,
+    # distinct from the top band, in the map as well as the legend.
+    product = apply_field_spec({"field_name": "dBZ", "peak_dbz": 60.0})
+    cmap, _norm = make_field_colormap(product)
+    assert np.allclose(cmap.get_over()[:3], (1.0, 0.0, 0.91), atol=0.02)
+    assert product["legend_over_color"] == "#ff00e8"

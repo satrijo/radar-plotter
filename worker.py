@@ -87,6 +87,34 @@ def dead_letter(client, message_id, job, attempts, error):
     client.hincrby(WORKER_KEY, "dead_letter_total", 1)
 
 
+def verify_output_manifest(output_dir, started_epoch):
+    """Check the plotter actually wrote a fresh completed manifest (audit F-19).
+
+    A subprocess exit code of 0 used to be enough to mark a job
+    completed, even when no output file existed. The manifest is the
+    plotter's own receipt: it must exist, say ``completed`` and be
+    newer than this job's start.
+    """
+    import json
+    from datetime import datetime
+    manifest_path = Path(output_dir) / "latest.json"
+    data = json.loads(manifest_path.read_text())
+    latest = data.get("latest", {})
+    if latest.get("status") != "completed":
+        raise RuntimeError(
+            f"output manifest status is {latest.get('status')!r}, not 'completed'"
+        )
+    updated = latest.get("updated_at", "")
+    try:
+        updated_epoch = datetime.fromisoformat(
+            updated.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        raise RuntimeError(f"output manifest has an unparsable updated_at: {updated!r}")
+    if updated_epoch < started_epoch - 1:
+        raise RuntimeError("output manifest was not updated by this job")
+    return latest
+
+
 def process_job(client, message_id, fields):
     started = time.monotonic()
     try:
@@ -143,7 +171,9 @@ def process_job(client, message_id, fields):
     ]
     log.info("Processing job %s attempt=%d: %s", job_id, attempts, job["path"])
     try:
+        started_epoch = time.time()
         subprocess.run(command, check=True, timeout=int(os.getenv("PLOT_TIMEOUT", "900")))
+        verify_output_manifest(job.get("output_dir", "output"), started_epoch)
     except Exception as exc:
         log.exception("Job %s failed: %s", job_id, exc)
         if attempts >= MAX_ATTEMPTS:

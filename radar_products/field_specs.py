@@ -4,6 +4,7 @@ from matplotlib.colors import BoundaryNorm, LinearSegmentedColormap, ListedColor
 from radar_products.config import (
     DISPLAY_MIN_DBZ,
     LEGEND_TRIM_TO_DISPLAY_MIN,
+    REFLECTIVITY_OVER_COLOR,
     SMOOTH_COLORSCALE,
 )
 
@@ -88,7 +89,10 @@ def apply_field_spec(product_data):
         product_data["display_max"] = 100.0
         product_data["legend_labels"] = RAIN_RATE_LABELS
         product_data["legend_colors"] = RAIN_RATE_COLORS
-        product_data["product_definition"] = "Z-R derived rain-rate estimate"
+        # Keep the product-specific definition set by finalize_product
+        # (audit F-04: Marshall-Palmer relation, cap, uncertainty); only
+        # fall back to the generic text when none was set.
+        product_data["product_definition"] = product_data.get("product_definition") or "Z-R derived rain-rate estimate"
         product_data["peak_value"] = product_data.get("peak_value", product_data.get("peak_dbz"))
         return product_data
 
@@ -98,6 +102,10 @@ def apply_field_spec(product_data):
     product_data["value_name"] = spec["value_name"]
     product_data["display_min"] = spec["display_min"] if configured_min is None else configured_min
     product_data["display_max"] = spec["display_max"]
+    # Values above the top label get the magenta over colour, distinct
+    # from the top band, in both the map and the legend (audit F-05).
+    if key in {"dbz", "dbzv", "dbuz", "dbuzv"}:
+        product_data["legend_over_color"] = REFLECTIVITY_OVER_COLOR
     product_data["legend_labels"] = spec["labels"]
     product_data["legend_colors"] = spec["colors"]
     if configured_min is not None and LEGEND_TRIM_TO_DISPLAY_MIN:
@@ -159,8 +167,8 @@ def make_field_colormap(product_data):
     interval_colors = list(colors[:interval_count])
     if len(interval_colors) < interval_count:
         interval_colors = list(interval_colors) + [interval_colors[-1]] * (interval_count - len(interval_colors))
-    # Over-range takes the top band colour so the scale reads continuously to
-    # the end, instead of a pink that is not part of the palette.
+    # Over-range takes the magenta over colour (legend_over_color), distinct
+    # from the top band, so extreme cores stay visible (audit F-05).
     over_color = (product_data.get("legend_over_color")
                   or (interval_colors[-1] if interval_colors else "#ff00e8"))
 

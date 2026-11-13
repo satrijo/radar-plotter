@@ -23,7 +23,7 @@ python main.py --input /path/file.vol.nc4 --output-dir output --product cmax
 The input path must be readable by the runtime. Output is grouped by scan date and hour:
 
 ```text
-output/YYYYMMDD/HHMM/cmax_<input-stem>.png
+output/YYYY/MM/DD/HHMM/cmax_<input-stem>.png
 ```
 
 ## Worker
@@ -50,7 +50,7 @@ docker compose up -d
 
 Input NFS is mounted read-only. Generated products are bind-mounted to `/home/twl/apps/radar-plotter/output`. Basemap and Matplotlib caches are bind-mounted separately to `/home/twl/apps/radar-plotter/cache`.
 
-Basemap tiles are disabled by default for worker reliability. If required, create a local `.env` (ignored by Git) with `USE_BASEMAP_TILES=true` and `MAPTILER_TILE_URL=...`; Compose forwards it at runtime and no API key belongs in Git.
+Basemap tiles are disabled by default for worker reliability. If required, create a local `.env` (ignored by Git) with `USE_BASEMAP_TILES=true` and `MAPTILER_TILE_URL=...`; Compose forwards it at runtime and no API key belongs in Git -- and `.env` is also excluded from the Docker build (`.dockerignore`), so the key is never baked into the image. If a key was ever baked into an old image, rotate it in the MapTiler dashboard.
 
 ## Runtime health
 
@@ -90,7 +90,7 @@ Default policy:
 
 Override `MIN_REPLICAS`, `MAX_REPLICAS`, `SCALE_UP_LAG`, `SCALE_MAX_LAG`, or `SCALE_DOWN_LAG` when needed. All replicas share the read-only NFS input and host output/cache mounts.
 
-The rendering smoke test also checks the golden output contract: 3900x2400 pixels, RGB/RGBA output, non-empty visual content, and a real `.nc4` render.
+The rendering smoke test checks 3900x2400 pixels, RGB/RGBA output, non-empty visual content, and a real `.nc4` render. It is a smoke test, not a golden-file comparison: no pixel or array reference is compared (see `scripts/qc_validate.py` for the vendor-CMAX comparison).
 
 ## Partial volume policy
 

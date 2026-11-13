@@ -4,6 +4,9 @@ from radar_products.config import (
     PCAPPI_HEIGHT_KM,
     PPI_ELEVATION_DEG,
     SRI_ELEVATION_DEG,
+    SRI_MAX_DBZ,
+    SRI_ZR_A,
+    SRI_ZR_B,
 )
 from radar_products.field_specs import apply_field_spec
 from radar_products.products.cappi import build_cappi
@@ -24,6 +27,7 @@ def finalize_product(product_data, product_type):
         reflectivity = field_key in {"dbz", "dbzv", "dbuz", "dbuzv"}
         aggregation = product_data.get("aggregation_method", "maximum_over_elevations")
         labels = {
+            "vendor_prebuilt": ("CMAX (vendor prebuilt)", "vendor prebuilt CMAX product -- aggregation and filtering by vendor"),
             "maximum_over_elevations": ("CMAX" if reflectivity else f"MAX {field_name}", "maximum reflectivity across elevations" if reflectivity else f"maximum {field_name} across elevations"),
             "minimum_over_elevations": (f"MIN {field_name}", f"minimum {field_name} across elevations"),
             "maximum_absolute_velocity_over_elevations": (f"MAXABS {field_name}", f"maximum absolute {field_name} across elevations"),
@@ -39,7 +43,13 @@ def finalize_product(product_data, product_type):
         fallback = product_data.get("fallback_fraction", 0.0)
         product_data["product_definition"] = f"pseudo-CAPPI using nearest available beam; fallback {fallback:.1%} of valid pixels"
     elif product_type == "sri":
-        product_data["product_definition"] = "Z-R derived rain-rate estimate"
+        # Audit F-04: state the relation, the input layer, the cap and
+        # the uncertainty on the product itself, not only in the docs.
+        product_data["product_definition"] = (
+            f"Z-R rain-rate estimate (Marshall-Palmer Z={SRI_ZR_A:g}R^{SRI_ZR_B:g}, "
+            f"from {SRI_ELEVATION_DEG:g} deg PPI; capped at ~100 mm/h; "
+            "estimate only -- may differ ~2x between rain regimes)"
+        )
     return apply_field_spec(product_data)
 
 

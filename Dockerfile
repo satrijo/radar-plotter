@@ -8,6 +8,10 @@ ENV PYTHONUNBUFFERED=1
 ENV XDG_CACHE_HOME=/app/cache
 ENV MPLCONFIGDIR=/app/cache/matplotlib
 
+# Baked at build time: docker build --build-arg GIT_COMMIT=$(git rev-parse --short HEAD)
+ARG GIT_COMMIT=unknown
+ENV PLOTTER_VERSION=${GIT_COMMIT}
+
 COPY . /app
 RUN mkdir -p /app/output /app/cache && chown -R 65532:65532 /app
 USER 65532:65532

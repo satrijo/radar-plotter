@@ -17,7 +17,6 @@ import cartopy.io.shapereader as shpreader  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 import matplotlib.patheffects as path_effects  # noqa: E402
 import numpy as np  # noqa: E402
-from matplotlib.colors import BoundaryNorm, ListedColormap  # noqa: E402
 from matplotlib.gridspec import GridSpec  # noqa: E402
 from matplotlib.patches import Rectangle  # noqa: E402
 from netCDF4 import Dataset  # noqa: E402
@@ -99,10 +98,6 @@ from radar_products.config import (
     RADAR_MARKER_FACE_COLOR,
     RADAR_MARKER_SIZE,
     RADAR_MARKER_ZORDER,
-    REFLECTIVITY_BOUNDS,
-    REFLECTIVITY_COLORS,
-    REFLECTIVITY_LABELS,
-    REFLECTIVITY_OVER_COLOR,
     RAIN_RATE_BOUNDS,
     RAIN_RATE_COLORS,
     RAIN_RATE_LABELS,
@@ -153,6 +148,7 @@ from radar_products.annotations import (
     draw_product_legend,
 )
 from radar_products.products.ppi import build_ppi
+from radar_products.version import get_version
 
 
 def save_elevation_gif(slice_data_list, output_file):
@@ -178,6 +174,14 @@ def render_elevation_frame(slice_data):
     display_field = np.ma.asarray(elevation_data["field"])
     if display_min is not None:
         display_field = np.ma.masked_less(display_field, display_min)
+    # Same display chain as plot_product (audit F-14): smoothing and the
+    # small-cluster filter, so the GIF and the PNG show the same picture.
+    display_field = smooth_masked_field(display_field, DISPLAY_SMOOTH_SIGMA, display_min)
+    if display_min is not None:
+        display_field = np.ma.masked_less(display_field, display_min)
+    display_field = drop_small_echo_clusters(
+        display_field, elevation_data.get("grid_resolution_km"), DISPLAY_MIN_ECHO_AREA_KM2,
+        DISPLAY_KEEP_CLUSTER_PEAK_DBZ)
     cmap, norm = make_field_colormap(elevation_data)
     cmap.set_bad(TRANSPARENT_COLOR)
 
@@ -212,11 +216,17 @@ def render_elevation_frame(slice_data):
         interpolation=RADAR_OVERLAY_INTERPOLATION,
     )
 
-    ax.set_title(
+    # Same as plot_product: ax.set_title() is swallowed by the gridline
+    # labels on a cartopy GeoAxes; draw the frame title as axes text.
+    ax.text(
+        0.0,
+        1.02,
         f"{slice_data['field_name']} {slice_data['name']} {elevation_data['time_label']}\n"
         f"{radar_site['name']} - elevation {slice_data['elevation']:g} deg",
+        transform=ax.transAxes,
         fontsize=TITLE_FONT_SIZE,
-        loc="left",
+        va="bottom",
+        ha="left",
     )
     add_map_guides(ax, radar_lon, radar_lat)
     add_osm_attribution(ax)
@@ -284,15 +294,24 @@ def plot_product(product_data, output_file):
     elif elevations:
         elevation_text = (
             f"{len(elevations)} elevations, "
-            f"{CMAX_MIN_HEIGHT_KM:g}-{CMAX_MAX_HEIGHT_KM:g} km, up to {max(elevations):g} deg"
+            f"beam-height filter {CMAX_MIN_HEIGHT_KM:g}-{CMAX_MAX_HEIGHT_KM:g} km, "
+            f"up to {max(elevations):g} deg"
         )
     else:
         elevation_text = product_data.get("product_label", "CMAX")
-    ax.set_title(
+    # NB: ax.set_title() never renders on this cartopy GeoAxes once gridline
+    # labels are added (the title's window extent collapses to NaN -- verified
+    # by pixel test on the 13 Nov 2026 render), so draw the title as plain
+    # axes text instead.
+    ax.text(
+        0.0,
+        1.02,
         f"{product_data.get('product_label', 'PRODUCT')} {product_data['field_name']} {product_data['time_label']}\n"
         f"{radar_site['name']} - {elevation_text}",
+        transform=ax.transAxes,
         fontsize=TITLE_FONT_SIZE,
-        loc="left",
+        va="bottom",
+        ha="left",
     )
     add_map_guides(ax, radar_lon, radar_lat)
     add_osm_attribution(ax)
@@ -300,10 +319,6 @@ def plot_product(product_data, output_file):
     add_footer(fig)
     fig.savefig(output_file, dpi=CMAX_IMAGE_DPI)
     plt.close(fig)
-
-
-def plot_cmax(cmax_data, output_file):
-    plot_product(cmax_data, output_file)
 
 
 def create_map_figure(map_crs):
@@ -371,14 +386,6 @@ def radar_km_to_mercator_extent(radar_lon, radar_lat, extent_km):
     return (min(xs), max(xs), min(ys), max(ys))
 
 
-def make_reflectivity_colormap():
-    cmap = ListedColormap(REFLECTIVITY_COLORS, name="bmkg_reflectivity")
-    cmap.set_under(TRANSPARENT_COLOR)
-    cmap.set_over(REFLECTIVITY_OVER_COLOR)
-    norm = BoundaryNorm(REFLECTIVITY_BOUNDS, cmap.N, extend="max")
-    return cmap, norm
-
-
 def make_product_colormap(product_data):
     return make_field_colormap(product_data)
 
@@ -392,6 +399,32 @@ def add_footer(fig):
         fontsize=FOOTER_FONT_SIZE,
         color=FOOTER_COLOR,
     )
+
+
+def _lonlat_grids(x_km, y_km, radar_lon, radar_lat):
+    """Longitude/latitude of every grid cell (azimuthal equidistant)."""
+    ae_proj = (
+        f"+proj=aeqd +lat_0={radar_lat} +lon_0={radar_lon} +R=6371000 +units=m +no_defs"
+    )
+    ae_to_lonlat = Transformer.from_proj(ae_proj, "epsg:4326", always_xy=True)
+    x_grid, y_grid = np.meshgrid(
+        np.asarray(x_km) * RANGE_UNIT_TO_METER,
+        np.asarray(y_km) * RANGE_UNIT_TO_METER,
+    )
+    lon_grid, lat_grid = ae_to_lonlat.transform(x_grid, y_grid)
+    return lon_grid, lat_grid
+
+
+def _iso_start(time_label):
+    """'2026-11-13 00:00:00Z-00:06:17Z UTC' -> '2026-11-13T00:00:00Z'."""
+    try:
+        date, clock = str(time_label).replace(" UTC", "").split()[:2]
+        # The start clock may already carry a 'Z' (e.g. '00:00:00Z');
+        # strip it before appending exactly one.
+        start = clock.split('-', 1)[0].rstrip('Z')
+        return f"{date}T{start}Z"
+    except Exception:
+        return str(time_label)
 
 
 def save_product_netcdf(product_data, output_file):
@@ -418,9 +451,38 @@ def save_product_netcdf(product_data, output_file):
 
         x_var.units = "km"
         y_var.units = "km"
+        x_var.long_name = "eastward distance from radar"
+        y_var.long_name = "northward distance from radar"
         product_var.units = product_data.get("value_units", "native")
         product_var.long_name = product_data.get("product_label", variable_name)
 
+        # Georeferencing (audit F-09): 2-D lon/lat on the azimuthal
+        # equidistant grid centred on the radar, plus a CF grid_mapping,
+        # so the file is placeable on a map without outside knowledge.
+        radar_site = product_data["radar_site"]
+        lon_grid, lat_grid = _lonlat_grids(
+            product_data["x_km"], product_data["y_km"],
+            radar_site["lon"], radar_site["lat"],
+        )
+        lon_var = nc.createVariable("lon", "f4", ("y", "x"))
+        lat_var = nc.createVariable("lat", "f4", ("y", "x"))
+        lon_var[:] = lon_grid
+        lat_var[:] = lat_grid
+        lon_var.units = "degrees_east"
+        lat_var.units = "degrees_north"
+        lon_var.long_name = "longitude"
+        lat_var.long_name = "latitude"
+        crs_var = nc.createVariable("crs", "i4", ())
+        crs_var.grid_mapping_name = "azimuthal_equidistant"
+        crs_var.longitude_of_projection_origin = float(radar_site["lon"])
+        crs_var.latitude_of_projection_origin = float(radar_site["lat"])
+        crs_var.semi_major_axis = 6371000.0
+        crs_var.inverse_flattening = 0.0
+        product_var.coordinates = "lat lon"
+        product_var.grid_mapping = "crs"
+
+        nc.Conventions = "CF-1.8"
+        nc.software_version = get_version()
         nc.source_file = product_data.get("source_file", str(DATA_FILE))
         nc.product_type = product_data.get("product_label", variable_name)
         nc.grid_resolution_km = product_data["grid_resolution_km"]
@@ -428,7 +490,12 @@ def save_product_netcdf(product_data, output_file):
             f"{value:g}" for value in product_data["elevations"]
         )
         nc.time = product_data["time_label"]
-        nc.method = product_data.get("method", "bilinear Cartesian-to-polar sampling")
+        nc.time_coverage_start = _iso_start(product_data["time_label"])
+        nc.method = product_data.get(
+            "method",
+            product_data.get("product_definition",
+                             "bilinear polar-to-Cartesian resampling"),
+        )
         nc.range_x_km = CMAX_RANGE_X_KM
         nc.range_y_km = CMAX_RANGE_Y_KM
         nc.min_height_km = product_data["height_range_km"][0]
@@ -436,7 +503,9 @@ def save_product_netcdf(product_data, output_file):
         nc.radar_name = product_data["radar_site"]["name"]
         nc.radar_latitude = product_data["radar_site"]["lat"]
         nc.radar_longitude = product_data["radar_site"]["lon"]
+        qc = product_data.get("quality_control") or {}
+        nc.qc_status = str(qc.get("status", "unknown"))
+        if qc.get("gates_total"):
+            nc.qc_removed_fraction = float(qc.get("removed_total", 0)) / float(qc["gates_total"])
 
 
-def save_cmax_netcdf(cmax_data, output_file):
-    save_product_netcdf(cmax_data, output_file)

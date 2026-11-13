@@ -35,6 +35,13 @@ speckle
 
 Every threshold is configurable and the applied values plus per-rule gate
 counts are returned in a report so a render can be reproduced and audited.
+
+Known limitations (audit F-10): the thresholds are single fixed values,
+not a fuzzy-logic / multi-feature classifier; the SQI cut is the same at
+every elevation although published optima vary with elevation; velocity
+(V ~= 0 for ground clutter) and KDP/PhiDP are not used. The report
+therefore also breaks removals down by ground-range band, and
+``scripts/qc_validate.py`` compares the result against the vendor CMAX.
 """
 
 from __future__ import annotations
@@ -71,8 +78,11 @@ DEFAULT_THRESHOLDS = {
 COMPANION_FIELDS = ("SQI", "RhoHV", "ZDR")
 
 # Longest tokens first: "RhoHV" must win over any shorter suffix.
+# Longest tokens first: "dBuZv" must win over "dBuZ", "dBZv" over "dBZ".
+# Missing the "v" (vertical-polarisation) variants used to make companion
+# lookup silently fail, so QC never ran on dBZv/dBuZv inputs (audit F-03).
 _FIELD_TOKENS = (
-    "uPhiDP", "PhiDP", "RhoHV", "dBuZ", "MDQI", "CCOR", "ZDR", "KDP", "SQI", "dBZ", "ET",
+    "uPhiDP", "PhiDP", "RhoHV", "dBuZv", "dBuZ", "MDQI", "CCOR", "ZDR", "KDP", "SQI", "dBZv", "dBZ", "ET",
 )
 _SOURCE_SUFFIXES = (".vol.nc4", ".vol.nc", ".nc4", ".nc", ".vol", ".cmax", ".cappi", ".ppi")
 
@@ -138,6 +148,29 @@ def _neighbour_count(valid):
     kernel = np.ones((3, 3), dtype=float)
     kernel[1, 1] = 0.0
     return convolve(valid.astype(float), kernel, mode="constant", cval=0.0)
+
+
+RANGE_BANDS_KM = ((0.0, 50.0), (50.0, 100.0), (100.0, 150.0), (150.0, 250.0))
+
+
+def _removed_by_range_band(valid, keep, range_edges_km):
+    """Removed-gate counts per ground-range band (audit F-10).
+
+    The key is named ``range_bands_km``, not ``removed_*``, so
+    ``scripts/radar_stats.py`` keeps aggregating the per-rule
+    ``removed_*`` counters without tripping over a dict value.
+    """
+    try:
+        edges = np.asarray(range_edges_km, dtype=float)
+        centres = (edges[:-1] + edges[1:]) / 2.0
+    except Exception:
+        return {}
+    removed = valid & ~keep
+    out = {}
+    for low, high in RANGE_BANDS_KM:
+        band = (centres[None, :] >= low) & (centres[None, :] < high)
+        out[f"{low:g}-{high:g}"] = int((removed & band).sum())
+    return out
 
 
 def is_reflectivity_field(field_name) -> bool:
@@ -210,6 +243,8 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None):
             counts["removed_speckle"] = int(isolated.sum())
 
         removed = int((valid & ~keep).sum())
+        counts["range_bands_km"] = _removed_by_range_band(
+            valid, keep, slice_data["range_edges_km"])
         counts["kept_gates"] = int(keep.sum())
         counts["removed_total"] = removed
         report["removed_total"] += removed

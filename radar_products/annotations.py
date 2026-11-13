@@ -12,6 +12,7 @@ from matplotlib.patches import Rectangle
 from PIL import Image
 
 from radar_products.config import *  # noqa: F403
+from radar_products.version import get_version
 
 from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
 
@@ -42,6 +43,9 @@ def add_side_panel(panel_ax, product_data):
         ("Elev.", metadata["elevation_range"]),
         ("Peak", format_peak_value(product_data, value_units)),
         ("Radar", f"{radar_site['lon']:.3f}, {radar_site['lat']:.3f}"),
+        ("Nyquist", metadata.get("nyquist", "n/a")),
+        ("Pulse / Freq.", metadata.get("pulse_freq", "n/a")),
+        ("Version", get_version()),
     ]
 
     y = SIDE_PANEL_TEXT_Y
@@ -213,14 +217,15 @@ def draw_product_legend(panel_ax, product_data):
     colors = product_data.get("legend_colors", REFLECTIVITY_COLORS)
     unit_label = product_data.get("value_units", "native")
 
+    over_color = product_data.get("legend_over_color")
     if LEGEND_STYLE == "gradient" and SMOOTH_COLORSCALE and len(labels) > 1 and len(colors) > 1:
-        draw_continuous_legend(panel_ax, colors, labels, unit_label)
+        draw_continuous_legend(panel_ax, colors, labels, unit_label, over_color)
         return
 
-    draw_equal_interval_legend(panel_ax, colors, labels, unit_label)
+    draw_equal_interval_legend(panel_ax, colors, labels, unit_label, over_color)
 
 
-def draw_continuous_legend(panel_ax, colors, labels, unit_label):
+def draw_continuous_legend(panel_ax, colors, labels, unit_label, over_color=None):
     """Draw the legend as a smooth gradient with the bin labels as ticks."""
     x0 = SIDE_PANEL_LEGEND_X
     y0 = SIDE_PANEL_LEGEND_Y
@@ -255,6 +260,12 @@ def draw_continuous_legend(panel_ax, colors, labels, unit_label):
         if normalized[index] <= normalized[index - 1]:
             normalized[index] = min(1.0, normalized[index - 1] + 1e-6)
 
+    # Values above the top label get their own over-colour band (audit
+    # F-05): one extra band-height on top of the gradient, so >75 dBZ is
+    # visibly distinct from the 70-75 band instead of sharing its colour.
+    over_step = height / max(len(labels) - 1, 1) if over_color else 0.0
+    grad_height = height - over_step
+
     # The ramp must run from the lowest value at the bottom to the highest
     # value at the top, matching the tick placement.  imshow's default
     # origin is "upper", which flips the gradient, so set origin="lower".
@@ -263,13 +274,25 @@ def draw_continuous_legend(panel_ax, colors, labels, unit_label):
         "legend_ramp", list(zip(normalized, ramp_colors)), N=256)(gradient)
     panel_ax.imshow(
         rgba,
-        extent=(x0, x0 + width, y0, y0 + height),
+        extent=(x0, x0 + width, y0, y0 + grad_height),
         transform=panel_ax.transAxes,
         aspect="auto",
         interpolation="bilinear",
         origin="lower",
         zorder=SIDE_PANEL_LEGEND_ZORDER,
     )
+    if over_color:
+        panel_ax.add_patch(
+            Rectangle(
+                (x0, y0 + grad_height),
+                width,
+                over_step,
+                transform=panel_ax.transAxes,
+                facecolor=over_color,
+                edgecolor="none",
+                zorder=SIDE_PANEL_LEGEND_ZORDER,
+            )
+        )
 
     panel_ax.add_patch(
         Rectangle(
@@ -290,7 +313,7 @@ def draw_continuous_legend(panel_ax, colors, labels, unit_label):
         tick_values = tick_values[::step]
     for value in tick_values:
         fraction = (value - labels[0]) / span
-        y = y0 + fraction * height
+        y = y0 + fraction * grad_height
         panel_ax.plot(
             [x0 + width, x0 + width + LEGEND_TICK_LENGTH],
             [y, y],
@@ -303,6 +326,25 @@ def draw_continuous_legend(panel_ax, colors, labels, unit_label):
             x0 + width + LEGEND_TICK_LENGTH + LEGEND_LABEL_GAP,
             y,
             f"{value:g}",
+            transform=panel_ax.transAxes,
+            ha="left",
+            va="center",
+            fontsize=LEGEND_LABEL_FONT_SIZE,
+            zorder=SIDE_PANEL_LEGEND_ZORDER + 1,
+        )
+    if over_color:
+        panel_ax.plot(
+            [x0 + width, x0 + width + LEGEND_TICK_LENGTH],
+            [y0 + height, y0 + height],
+            transform=panel_ax.transAxes,
+            color="black",
+            linewidth=0.6,
+            zorder=SIDE_PANEL_LEGEND_ZORDER + 1,
+        )
+        panel_ax.text(
+            x0 + width + LEGEND_TICK_LENGTH + LEGEND_LABEL_GAP,
+            y0 + height,
+            f">{labels[-1]:g}",
             transform=panel_ax.transAxes,
             ha="left",
             va="center",
@@ -322,21 +364,12 @@ def draw_continuous_legend(panel_ax, colors, labels, unit_label):
     )
 
 
-def draw_equal_reflectivity_legend(panel_ax):
-    draw_equal_interval_legend(
-        panel_ax,
-        REFLECTIVITY_COLORS,
-        REFLECTIVITY_LABELS,
-        "dBZ",
-    )
-
-
-def draw_equal_interval_legend(panel_ax, colors, labels, unit_label):
+def draw_equal_interval_legend(panel_ax, colors, labels, unit_label, over_color=None):
     x0 = SIDE_PANEL_LEGEND_X
     y0 = SIDE_PANEL_LEGEND_Y
     width = SIDE_PANEL_LEGEND_WIDTH
     height = SIDE_PANEL_LEGEND_HEIGHT
-    step = height / len(colors)
+    step = height / (len(colors) + (1 if over_color else 0))
 
     for index, color in enumerate(colors):
         y = y0 + index * step
@@ -347,6 +380,17 @@ def draw_equal_interval_legend(panel_ax, colors, labels, unit_label):
                 step,
                 transform=panel_ax.transAxes,
                 facecolor=color,
+                edgecolor="none",
+            )
+        )
+    if over_color:
+        panel_ax.add_patch(
+            Rectangle(
+                (x0, y0 + len(colors) * step),
+                width,
+                step,
+                transform=panel_ax.transAxes,
+                facecolor=over_color,
                 edgecolor="none",
             )
         )
@@ -377,6 +421,24 @@ def draw_equal_interval_legend(panel_ax, colors, labels, unit_label):
             label_x,
             y,
             format_legend_label(value, unit_label),
+            transform=panel_ax.transAxes,
+            ha="left",
+            va="center",
+            fontsize=LEGEND_LABEL_FONT_SIZE,
+        )
+    if over_color:
+        y = y0 + len(colors) * step
+        panel_ax.plot(
+            [x0 + width, x0 + width + LEGEND_TICK_LENGTH],
+            [y, y],
+            transform=panel_ax.transAxes,
+            color="black",
+            linewidth=LEGEND_BORDER_LINEWIDTH,
+        )
+        panel_ax.text(
+            label_x,
+            y,
+            f">{labels[-1]:g}",
             transform=panel_ax.transAxes,
             ha="left",
             va="center",

@@ -4,6 +4,37 @@ from radar_products.config import DATA_FILE
 from radar_products.netcdf_reader import get_attr
 
 
+def _propagation_metadata_nc(nc):
+    """Nyquist velocity, pulse width and transmit frequency (audit F-20).
+
+    Same values as ``rainbow_reader._propagation_metadata`` but read
+    from the .vol.nc4 groups (scan/slice_0/dynv, dynpw,
+    gdrxtransmitfreq). The .vol -> .vol.nc4 conversion preserves these
+    header values (verified 13 Nov 2026 on the 00:00 UTC scan).
+    """
+    nyquist = "n/a"
+    pulse_freq = "n/a"
+    try:
+        slice0 = nc.groups["scan"].groups["slice_0"]
+        dynv = slice0.groups.get("dynv")
+        if dynv is not None:
+            vmax = get_attr(dynv, "max", "")
+            if vmax:
+                nyquist = f"±{float(vmax):g} m/s"
+        parts = []
+        pulse = get_attr(slice0, "dynpw", "")
+        freq = get_attr(slice0, "gdrxtransmitfreq", "")
+        if pulse:
+            parts.append(f"{float(pulse):g} µs")
+        if freq:
+            parts.append(f"{float(freq):g} MHz")
+        if parts:
+            pulse_freq = " · ".join(parts)
+    except Exception:
+        pass
+    return nyquist, pulse_freq
+
+
 def get_product_metadata(nc, source_file=None):
     scan = nc.groups["scan"]
     pargroup = scan.groups["pargroup"]
@@ -26,6 +57,8 @@ def get_product_metadata(nc, source_file=None):
         "range_step": f"{to_float_text(get_attr(pargroup, 'rangestep', 'n/a'))} km/bin",
         "data_types": data_types,
         "elevation_range": format_elevation_range(posangles),
+        "nyquist": _propagation_metadata_nc(nc)[0],
+        "pulse_freq": _propagation_metadata_nc(nc)[1],
     }
 
 

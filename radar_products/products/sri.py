@@ -1,6 +1,12 @@
 import numpy as np
 
-from radar_products.config import SRI_MAX_DBZ, SRI_MIN_DBZ, SRI_ZR_A, SRI_ZR_B
+from radar_products.config import (
+    SRI_ELEVATION_DEG,
+    SRI_MAX_DBZ,
+    SRI_MIN_DBZ,
+    SRI_ZR_A,
+    SRI_ZR_B,
+)
 from radar_products.products.ppi import build_ppi
 
 
@@ -12,17 +18,26 @@ def build_sri(slice_data):
     dbz = reflectivity_product["field"].filled(np.nan)
     rain_rate = reflectivity_to_rain_rate(dbz)
     finite = np.isfinite(rain_rate)
-    return {
+    product = {
         **reflectivity_product,
         "field_name": "mm/h",
         "product_label": "SRI",
         "field": np.ma.masked_where(~finite, rain_rate),
         "height_range_km": reflectivity_product["height_range_km"],
-        "peak_dbz": float(np.nanmax(rain_rate[finite])) if np.any(finite) else np.nan,
+        # Rain rate in mm/h, NOT dBZ: the old "peak_dbz" key name lied
+        # about the unit (audit F-04).
+        "peak_value": float(np.nanmax(rain_rate[finite])) if np.any(finite) else np.nan,
         "value_units": "mm/h",
         "legend_kind": "rain_rate",
-        "method": f"Z-R conversion Z={SRI_ZR_A:g}R^{SRI_ZR_B:g}",
+        "method": (
+            f"Z-R conversion Z={SRI_ZR_A:g}R^{SRI_ZR_B:g} from "
+            f"{SRI_ELEVATION_DEG:g} deg PPI; dBZ clipped to "
+            f"[{SRI_MIN_DBZ:g}, {SRI_MAX_DBZ:g}]"
+        ),
     }
+    # The PPI spread carries a dBZ peak; SRI's peak is a rain rate.
+    product.pop("peak_dbz", None)
+    return product
 
 
 def reflectivity_to_rain_rate(dbz):

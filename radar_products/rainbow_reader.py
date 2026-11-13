@@ -9,7 +9,12 @@ from radar_products.config import (
     RAINBOW_DEFAULT_MAX_VALUE,
     RAINBOW_DEFAULT_MIN_VALUE,
 )
-from radar_products.metadata import format_elevation_range, format_prf, to_float_text
+from radar_products.metadata import (
+    format_elevation_range,
+    format_prf,
+    format_scan_time_for_panel,
+    to_float_text,
+)
 
 
 def read_rainbow_volume(path):
@@ -96,8 +101,11 @@ def read_rainbow_cmax(path):
         "grid_resolution_km": resolution_km,
         "elevations": [],
         "time_label": time_label,
-        "scan_time_label": format_panel_time(time_label),
+        # Audit F-15: same UTC + WIB panel time as the volume path.
+        # Audit F-16: label the aggregation as the vendor's, not ours.
+        "scan_time_label": format_scan_time_for_panel(time_label),
         "radar_site": radar_site,
+        "aggregation_method": "vendor_prebuilt",
         "height_range_km": (0.0, np.nan),
         "peak_dbz": float(field.max()) if field.count() else np.nan,
         "metadata": metadata,
@@ -205,14 +213,39 @@ def get_product_time_label(product):
     return f"{date} {time} UTC".strip()
 
 
-def format_panel_time(time_label):
-    parts = time_label.replace(" UTC", "").split()
-    if len(parts) < 2:
-        return time_label
-    date = parts[0]
-    start_time = parts[1].split("-", 1)[0]
-    year, month, day = date.split("-")
-    return f"{start_time} / {day}-{month}-{year}"
+def _propagation_metadata(first_slice):
+    """Nyquist velocity, pulse width and transmit frequency (audit F-20).
+
+    Values come from the lowest-tilt slice of the Rainbow header
+    (dynv min/max = extended Nyquist, dynpw = pulse width in us,
+    gdrxtransmitfreq in MHz). Returns ("n/a", ...) when unavailable.
+    """
+    nyquist = "n/a"
+    pulse_freq = "n/a"
+    if first_slice:
+        dynv = first_slice.get("dynv") or {}
+        vmax = dynv.get("@max") if isinstance(dynv, dict) else None
+        if vmax:
+            try:
+                nyquist = f"±{float(vmax):g} m/s"
+            except (TypeError, ValueError):
+                pass
+        parts = []
+        pulse = first_slice.get("dynpw")
+        freq = first_slice.get("gdrxtransmitfreq")
+        if pulse:
+            try:
+                parts.append(f"{float(pulse):g} µs")
+            except (TypeError, ValueError):
+                pass
+        if freq:
+            try:
+                parts.append(f"{float(freq):g} MHz")
+            except (TypeError, ValueError):
+                pass
+        if parts:
+            pulse_freq = " · ".join(parts)
+    return nyquist, pulse_freq
 
 
 def get_product_metadata(path, volume, scan, radar_site, slices):
@@ -229,6 +262,8 @@ def get_product_metadata(path, volume, scan, radar_site, slices):
         "range_step": f"{to_float_text(pargroup.get('rangestep', 'n/a'))} km/bin",
         "data_types": pargroup.get("datatypes", "n/a"),
         "elevation_range": format_elevation_range(posangles),
+        "nyquist": _propagation_metadata(slices[0] if slices else None)[0],
+        "pulse_freq": _propagation_metadata(slices[0] if slices else None)[1],
     }
 
 
@@ -245,6 +280,8 @@ def get_cmax_metadata(path, product, product_data, radar_site):
         "range_step": f"{clean_value(viewparams.get('disphorres', 'n/a'))} km/pixel",
         "data_types": product.get("@datatype", "n/a"),
         "elevation_range": clean_value(viewparams.get("height", "n/a")),
+        "nyquist": "n/a",
+        "pulse_freq": "n/a",
     }
 
 

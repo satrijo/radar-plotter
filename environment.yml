@@ -18,7 +18,6 @@ dependencies:
   - redis-py=8.1.0
   - mda-xdrlib
   - pip
-  - cmweather=0.3.2
   - pip:
       - wheel
       - watchdog

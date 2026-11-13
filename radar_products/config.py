@@ -50,15 +50,16 @@ DISPLAY_SMOOTH_SIGMA = 4.0
 # Continuous colour ramp instead of discrete colour classes.  The colours
 # at every bin centre stay identical; only the transitions are smoothed.
 SMOOTH_COLORSCALE = True
-# Trimming the legend to the display floor turns an even 5 dBZ scale into an
-# irregular one (10,16,20,24,...) because the floor is not a bin boundary.
-# Off: the legend spans the full scale like the vendor product, while
-# DISPLAY_MIN_DBZ still masks weak echo from the map.
-LEGEND_TRIM_TO_DISPLAY_MIN = False
-# Legend rendering style: "banded" draws solid blocks per 5 dBZ bin, like
-# the vendor CMAX product; "gradient" draws a continuous ramp.  The map
-# overlay itself stays continuous either way (see SMOOTH_COLORSCALE).
-LEGEND_STYLE = "banded"
+# Trim the legend to the display floor (10 dBZ). The vendor scale uses even
+# 5 dBZ bins, so 10 dBZ IS a bin boundary and the trimmed scale stays even
+# (10, 15, 20, ... 75) -- the old irregular-scale warning applied to the
+# retired 16-level scale, not to this one. Audit F-05.
+LEGEND_TRIM_TO_DISPLAY_MIN = True
+# Legend rendering style. The map overlay is a continuous ramp
+# (SMOOTH_COLORSCALE), so the legend must show the same ramp: solid
+# "banded" blocks would advertise discrete class boundaries that the map
+# no longer has. Audit F-05.
+LEGEND_STYLE = "gradient"
 # Echo clusters smaller than this are dropped from the displayed field.
 # Polar QC still lets through tiny groups of good gates (insects, AP,
 # residual clutter); at 50 m grid resolution each one becomes a visible
@@ -97,7 +98,10 @@ CMAX_RANGE_Y_KM = 60.0
 CMAX_MIN_HEIGHT_KM = 0.0
 CMAX_MAX_HEIGHT_KM = 25.0
 
-RADAR_OVERLAY_ALPHA = 0.5
+# Overlay opacity. Near 1 keeps map colours equal to the legend colours
+# (the legend is the quantitative reference); lower values wash the echo
+# out over the basemap. See audit F-06.
+RADAR_OVERLAY_ALPHA = 0.9
 ELEVATION_GIF_FRAME_MS = 650
 CMAX_IMAGE_DPI = 300
 ELEVATION_GIF_DPI = 120
@@ -162,7 +166,8 @@ BASEMAP_TILE_ZOOM = 10
 BASEMAP_TILE_CACHE_DIR = Path(os.getenv("BASEMAP_TILE_CACHE_DIR", "cache/basemap"))
 BASEMAP_TILE_USER_AGENT = "BMKG-Cilacap-Radar-CMAX/1.0"
 BASEMAP_TILE_INTERPOLATION = "bilinear"
-BASEMAP_ATTRIBUTION_TEXT = "© Radar contributors"
+# Attribution required by the tile provider (audit F-08).
+BASEMAP_ATTRIBUTION_TEXT = "© MapTiler © OpenStreetMap contributors"
 BASEMAP_ATTRIBUTION_X = 0.01
 BASEMAP_ATTRIBUTION_Y = 0.01
 BASEMAP_ATTRIBUTION_FONT_SIZE = 7
@@ -190,7 +195,10 @@ RANGE_RING_LABEL_FONT_SIZE = 6
 SCALE_BAR_KM = 25
 SCALE_BAR_X = 0.06
 SCALE_BAR_Y = 0.045
-SCALE_BAR_WIDTH_AXES = 0.22
+# Width as a fraction of the map axes. MUST equal SCALE_BAR_KM divided by
+# the full map width (2 * PLOT_RANGE_X_KM): a hardcoded fraction silently
+# goes stale when the plot range changes (audit F-01: 0.22 meant 35.2 km).
+SCALE_BAR_WIDTH_AXES = SCALE_BAR_KM / (2.0 * PLOT_RANGE_X_KM)
 SCALE_BAR_COLOR = "black"
 SCALE_BAR_LINEWIDTH = 2.0
 SCALE_BAR_FONT_SIZE = 7
@@ -212,6 +220,10 @@ RAINBOW_DEFAULT_MAX_VALUE = "95.5"
 MISSING_VALUE_THRESHOLD = -1000.0
 MIN_SAMPLE_WEIGHT = 0.05
 
+# Legacy fallback scale (16 levels, -10..64). The ACTIVE reflectivity scale
+# is the vendor scale in field_specs.py (VENDOR_CMAX_LABELS/COLORS); these
+# values are only a fallback when a product has no legend spec. Do not edit
+# them expecting the dBZ legend to change (audit F-17).
 REFLECTIVITY_BOUNDS = np.array(
     [-10, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64],
     dtype=float,

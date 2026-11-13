@@ -30,6 +30,10 @@ def test_field_stem_strips_longest_token():
     assert qc._field_stem("2026103014000000dBuZ.vol") == "2026103014000000"
     assert qc._field_stem("2026103014000000ZDR.vol") == "2026103014000000"
     assert qc._field_stem("2026103014000000SQI.vol") == "2026103014000000"
+    # Audit F-03: the vertical-polarisation variants must strip too, or
+    # companion lookup builds nonexistent paths and QC silently never runs.
+    assert qc._field_stem("2026111300061200dBZv.vol") == "2026111300061200"
+    assert qc._field_stem("2026111300061200dBuZv.vol") == "2026111300061200"
 
 
 def test_neighbour_count_excludes_centre():

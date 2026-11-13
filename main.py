@@ -16,6 +16,7 @@ from radar_products.config import (
 )
 from radar_products.config import QC_ENABLED
 from radar_products.output_manifest import write_output_manifest
+from radar_products.version import get_version
 from radar_products.qc import apply_quality_control, is_reflectivity_field
 from radar_products.plotting import plot_product, save_elevation_gif, save_product_netcdf
 from radar_products.products import build_product
@@ -63,6 +64,9 @@ def apply_quality_control_to_radar_data(radar_data, data_file):
     radar_data["slice_data_list"], report = apply_quality_control(slices, data_file)
     report["mask_applied"] = report["status"] == "applied"
     report["clutter_metadata"] = clutter_metadata
+    if report["status"] == "unavailable":
+        print("WARNING: QC unavailable -- no companion SQI/RhoHV/ZDR files found; "
+              "plotting without a quality mask")
     print(f"QC: {report['status']}, removed {report['removed_total']} gates "
           f"({report['removed_fraction']:.1%} of {report['gates_total']})")
     return report
@@ -118,6 +122,7 @@ def run_once(data_file, output_root, product_type):
                      "CMAX product" if source_name.endswith(".cmax") else "Radar input")
     write_output_manifest(output_root, {
         "status": "completed", "product": product_type.lower(),
+        "software_version": get_version(),
         "source": {"path": str(data_file), "name": data_file.name, "format": source_format},
         "scan_time": time_label, "sweep_count": len(radar_data["slices"]),
         "elevations": [item["elevation"] for item in radar_data["slices"]],
