@@ -48,3 +48,43 @@ def test_horizontal_resampling_is_linear_in_db():
     )
     assert sampled[0, 0] == pytest.approx(15.0, abs=0.01)
     assert abs(sampled[0, 0] - 17.4) > 1.0
+
+
+def test_beam_height_uses_slant_range_at_high_elevation():
+    from radar_products import qc
+
+    elevation_deg = 20.5
+    ground_range_km = 10.0
+    slant_range_km = ground_range_km / np.cos(np.deg2rad(elevation_deg))
+    expected_from_slant = beam_height_km(slant_range_km, elevation_deg, 0.0)
+    wrong_from_ground = beam_height_km(ground_range_km, elevation_deg, 0.0)
+
+    slice_data = {
+        "elevation": elevation_deg,
+        "azimuth_centers": np.array([0.0, 90.0, 180.0, 270.0]),
+        "range_edges_km": np.array([0.0, 10.0, 20.0]),
+        "field": np.ma.array([[25.0, 25.0]] * 4),
+    }
+    _sampled, heights = sample_slice_on_cartesian_grid(
+        slice_data,
+        np.array([[ground_range_km]]),
+        np.array([[0.0]]),
+        0.0,
+        apply_height_filter=False,
+        return_height=True,
+    )
+    assert heights[0, 0] == pytest.approx(expected_from_slant, abs=1e-6)
+    assert heights[0, 0] - wrong_from_ground > 0.20
+
+    # Polar QC _beam_height_km receives slant-range bin centres directly
+    # (no cos(el) conversion). At 20 km slant and 20.5 deg, the old
+    # ground-range bug underestimated height by ~447 m.
+    qc_slice = {
+        "elevation": elevation_deg,
+        "range_edges_km": np.array([19.5, 20.5]),
+    }
+    qc_heights = qc._beam_height_km(qc_slice, 0.0)
+    expected_20km = beam_height_km(20.0, elevation_deg, 0.0)
+    wrong_20km = beam_height_km(20.0 * np.cos(np.deg2rad(elevation_deg)), elevation_deg, 0.0)
+    assert qc_heights[0] == pytest.approx(expected_20km, abs=1e-6)
+    assert qc_heights[0] - wrong_20km > 0.40

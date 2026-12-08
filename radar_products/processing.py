@@ -43,11 +43,11 @@ def grid_azimuth_degrees(grid):
     ) % AZIMUTH_FULL_CIRCLE_DEG
 
 
-def beam_height_km(ground_range_km, elevation_deg, radar_alt_km):
+def beam_height_km(slant_range_km, elevation_deg, radar_alt_km):
     earth_radius_km = 6371.0
     effective_radius_km = (4.0 / 3.0) * earth_radius_km
     elevation_radians = np.deg2rad(elevation_deg)
-    return (np.sqrt(effective_radius_km**2 + ground_range_km**2 + 2.0 * effective_radius_km * ground_range_km * np.sin(elevation_radians)) - effective_radius_km + radar_alt_km)
+    return (np.sqrt(effective_radius_km**2 + slant_range_km**2 + 2.0 * effective_radius_km * slant_range_km * np.sin(elevation_radians)) - effective_radius_km + radar_alt_km)
 
 
 def circular_row_coordinates(azimuth_centers, target_azimuths):
@@ -63,9 +63,9 @@ def circular_row_coordinates(azimuth_centers, target_azimuths):
 
 
 def sample_slice_on_cartesian_grid(slice_data, ground_range_km, azimuth_degrees, radar_alt_km, apply_height_filter=True, return_height=False):
-    beam_height = beam_height_km(ground_range_km, slice_data["elevation"], radar_alt_km)
-    range_centers_km = (slice_data["range_edges_km"][:-1] + slice_data["range_edges_km"][1:]) / 2.0
     slant_range_km = ground_range_km / np.cos(np.deg2rad(slice_data["elevation"]))
+    beam_height = beam_height_km(slant_range_km, slice_data["elevation"], radar_alt_km)
+    range_centers_km = (slice_data["range_edges_km"][:-1] + slice_data["range_edges_km"][1:]) / 2.0
     column_coordinates = np.interp(slant_range_km, range_centers_km, np.arange(range_centers_km.size, dtype=float), left=np.nan, right=np.nan)
     row_coordinates, row_order = circular_row_coordinates(slice_data["azimuth_centers"], azimuth_degrees)
     row_coordinates = np.where(row_coordinates < 0.0, row_coordinates + row_order.size, row_coordinates)

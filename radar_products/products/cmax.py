@@ -9,9 +9,9 @@ def aggregation_for_field(field_name):
     key = str(field_name or "").strip().lower().replace(" ", "")
     if key in {"dbz", "dbzv", "dbuz", "dbuzv"}:
         return "maximum_over_elevations"
-    if key in {"rhohv", "ccor", "sqi", "mdqi"}:
+    if key in {"rhohv", "sqi", "mdqi"}:
         return "minimum_over_elevations"
-    if key == "v":
+    if key in {"v", "vv"}:
         return "maximum_absolute_velocity_over_elevations"
     return "lowest_available_elevation"
 

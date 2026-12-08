@@ -6,12 +6,13 @@ same elevation aggregation is labeled `MAX <field>`.
 
 | Field family | Unit | Plot semantics |
 |---|---|---|
-| dBZ, dBZv, dBuZ, dBuZv | dBZ | Reflectivity-family scale |
-| V | m/s | Radial velocity, diverging scale around zero |
+| dBZ, dBZv, dBuZ, dBuZv | dBZ | Reflectivity-family scale (dBuZ/dBuZv are unfiltered pre-GIP reflectivity) |
+| V, Vv | m/s | Radial velocity, diverging scale around zero |
 | W | m/s | Spectrum width, non-negative scale |
 | ZDR | dB | Differential reflectivity, diverging scale around zero |
-| RhoHV, CCOR, SQI, MDQI | unitless | Quality/correlation index, 0–1 scale |
-| PhiDP, uPhiDP | degrees | Differential phase, 0–360 degrees |
+| CCOR | dB | Clutter correction applied (0–80 dB, dBuZ − dBZ) |
+| RhoHV, SQI, MDQI | unitless | Quality/correlation index, 0–1 scale |
+| PhiDP, uPhiDP | degrees | Differential phase, 0–360 degrees (uPhiDP is unfiltered raw phase) |
 | KDP | degrees/km | Specific differential phase |
 | ET | km | Echo-top height |
 | SRI | mm/h | Z-R derived rain-rate estimate |
@@ -22,9 +23,13 @@ with `native` units and are not filtered using a dBZ threshold.
 
 These automatic products remain supplementary displays. A quality mask IS
 implemented and applied (polar space, per sweep, before the Cartesian
-regrid): noise (SQI < 0.50 and dBZ < 20), clutter (RhoHV < 0.85 and
-dBZ < 30), biological (ZDR > 4 dB and RhoHV < 0.85 and dBZ < 25), plus a
-3x3 despeckle below 30 dBZ. The dBZ ceilings protect convective cores.
+regrid): noise (SQI < 0.25 and dBZ < 20), clutter (RhoHV < 0.80 and
+dBZ < 30), severe low-elevation clutter (RhoHV < 0.60 and dBZ < 70 at
+<= 2.5 deg and inside the near-radar ring <= 10 km / <= 2 km beam height),
+biological (ZDR > 4 dB and RhoHV < 0.90 and dBZ < 25), ducting-triggered
+sea-AP sector (75–175 deg, <= 2.5 deg, <= 3 km beam height), plus a 3x3
+despeckle (< 2 neighbours below 30 dBZ). The dBZ ceilings protect convective
+cores.
 The panel and the manifest report the status honestly (`mask applied`
 with gates removed, or `metadata only (unavailable)` when no companion
 SQI/RhoHV/ZDR files are found). The report also breaks removals down

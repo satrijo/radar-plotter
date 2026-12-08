@@ -36,6 +36,20 @@ def test_field_stem_strips_longest_token():
     assert qc._field_stem("2026111300061200dBuZv.vol") == "2026111300061200"
 
 
+def test_field_stem_strips_v_vv_w():
+    assert qc._field_stem("2026120707400000V.vol") == "2026120707400000"
+    assert qc._field_stem("2026120707400000Vv.vol") == "2026120707400000"
+    assert qc._field_stem("2026120707400000W.vol") == "2026120707400000"
+    assert qc._field_stem("2026120707400000CCOR.vol") == "2026120707400000"
+    assert qc._field_stem("2026120707400000uPhiDP.vol") == "2026120707400000"
+    assert qc._field_stem("2026120707400000PhiDP.vol") == "2026120707400000"
+    assert qc._field_stem("2026120707400000MDQI.vol") == "2026120707400000"
+    assert qc._field_stem("2026120707400000ET.vol") == "2026120707400000"
+    # Adding "Vv"/"V" must not shadow longer tokens ending in "v"/"V".
+    assert qc._field_stem("2026120707400000RhoHV.vol") == "2026120707400000"
+    assert qc._field_stem("2026120707400000dBZv.vol") == "2026120707400000"
+
+
 def test_neighbour_count_excludes_centre():
     valid = np.zeros((5, 5), dtype=bool)
     valid[2, 2] = True

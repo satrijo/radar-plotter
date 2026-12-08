@@ -173,13 +173,15 @@ python3 /home/twl/apps/radar-plotter/scripts/retention_cleanup.py --dry-run
 ## Display filters vs archived data
 
 The rendered image is not a straight copy of the data. Three display-only
-stages run inside `plot_product` and never modify the product itself:
+stages run inside `plot_product` (and `render_elevation_frame`) for
+reflectivity fields only, and never modify the product itself:
 
 - `DISPLAY_MIN_DBZ` (10 dBZ) masks weak echo;
-- `DISPLAY_SMOOTH_SIGMA` (4.0) smooths the overlay;
-- `DISPLAY_MIN_ECHO_AREA_KM2` (2.0 km2) drops connected echo clusters smaller
-  than that area, unless the cluster still peaks at or above
-  `DISPLAY_KEEP_CLUSTER_PEAK_DBZ` (45 dBZ), which protects small but genuinely
+- `DISPLAY_SMOOTH_SIGMA` (4.0) smooths the reflectivity overlay (skipped on
+  non-dBZ fields such as SRI, PhiDP/uPhiDP, V/Vv, RhoHV, ZDR, KDP, W, CCOR);
+- `DISPLAY_MIN_ECHO_AREA_KM2` (1.5 km2) drops connected reflectivity clusters
+  smaller than that area, unless the cluster still peaks at or above
+  `DISPLAY_KEEP_CLUSTER_PEAK_DBZ` (35.0 dBZ), which protects small but genuinely
   intense convective cells. Set the area to `0` to disable the filter.
 
 Consequences for reporting and distribution:
@@ -189,14 +191,14 @@ Consequences for reporting and distribution:
 - the NetCDF export writes `product_data["field"]`, i.e. the field *before* the
   cluster filter, so the archive keeps every echo;
 - a small echo absent from a PNG is hidden from the image, not missing from the
-  data. Never infer "no rain" from a blank area smaller than 2 km2.
+  data. Never infer "no rain" from a blank area smaller than 1.5 km2.
 
 Tuning the cluster filter, measured on the 2026-10-31 15:30 UTC Cilacap scan
 (172.6 km2 of echo at or above 30 dBZ):
 
 - 0.5 km2: 366 visible clusters, north sector 150, heavy-echo loss under 1%;
 - 1.0 km2: 208 clusters, north 87, loss 1.0%;
-- 2.0 km2: 96 clusters, north 41, loss 1.0% (current default);
+- 2.0 km2: 96 clusters, north 41, loss 1.0% (historical benchmark; current default is 1.5 km2 with 35.0 dBZ core protection);
 - 5.0 km2: 41 clusters, north 17, loss 2.8%.
 
 Do not clean specks with multi-scan persistence. Requiring echo in two of three

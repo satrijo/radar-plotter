@@ -142,6 +142,7 @@ from radar_products.config import (
     USE_BASEMAP_TILES,
 )
 from radar_products.processing import smooth_masked_field
+from radar_products.qc import is_reflectivity_field
 from radar_products.field_specs import apply_field_spec, make_field_colormap
 from radar_products.map_layers import add_basemap_tiles, add_kecamatan_overlay, add_map_guides, add_osm_attribution
 from radar_products.annotations import (
@@ -168,24 +169,41 @@ def save_elevation_gif(slice_data_list, output_file):
     )
 
 
-def render_elevation_frame(slice_data):
-    elevation_data = build_ppi(slice_data)
-    elevation_data = apply_field_spec(elevation_data)
-    display_min = elevation_data.get("display_min")
-    display_field = np.ma.asarray(elevation_data["field"])
+def _apply_display_filters(field, product_data):
+    """Apply display-only floor, cluster drop, and Gaussian smoothing.
+
+    The dBZ-calibrated cluster-area / keep-peak filter and linear Gaussian
+    smoothing run ONLY on reflectivity fields (dBZ/dBZv/dBuZ/dBuZv): on
+    rain rate (SRI) the 35 dBZ peak guard compares against mm/h, on
+    RhoHV/ZDR/KDP/W valid small patches never reach 35, on PhiDP/uPhiDP
+    linear smoothing blurs across the 0/360 deg wrap seam, and on V/Vv it
+    blurs Nyquist folding discontinuities.
+    """
+    display_min = product_data.get("display_min")
+    display_field = np.ma.asarray(field)
     if display_min is not None:
         display_field = np.ma.masked_less(display_field, display_min)
-    # Same display chain as plot_product (audit F-14): drop small clusters
-    # BEFORE smoothing, so the GIF and the PNG show the same picture.
-    # Smoothing first inflated tiny specks past the area threshold and
-    # smoothed real tight cells down before the keep-peak check (QC audit,
-    # Dec 2026).
+    if not is_reflectivity_field(product_data.get("field_name")) or product_data.get("legend_kind") == "rain_rate":
+        return display_field
+    # Drop small clusters BEFORE smoothing (QC audit, Dec 2026): smoothing
+    # first inflated tiny specks past the area threshold and smoothed real
+    # tight cells down before the keep-peak check.
     display_field = drop_small_echo_clusters(
-        display_field, elevation_data.get("grid_resolution_km"), DISPLAY_MIN_ECHO_AREA_KM2,
-        DISPLAY_KEEP_CLUSTER_PEAK_DBZ)
+        display_field,
+        product_data.get("grid_resolution_km"),
+        DISPLAY_MIN_ECHO_AREA_KM2,
+        DISPLAY_KEEP_CLUSTER_PEAK_DBZ,
+    )
     display_field = smooth_masked_field(display_field, DISPLAY_SMOOTH_SIGMA, display_min)
     if display_min is not None:
         display_field = np.ma.masked_less(display_field, display_min)
+    return display_field
+
+
+def render_elevation_frame(slice_data):
+    elevation_data = build_ppi(slice_data)
+    elevation_data = apply_field_spec(elevation_data)
+    display_field = _apply_display_filters(elevation_data["field"], elevation_data)
     cmap, norm = make_field_colormap(elevation_data)
     cmap.set_bad(TRANSPARENT_COLOR)
 
@@ -247,19 +265,7 @@ def render_elevation_frame(slice_data):
 def plot_product(product_data, output_file):
     output_file.parent.mkdir(parents=True, exist_ok=True)
     product_data = apply_field_spec(product_data)
-    display_min = product_data.get("display_min")
-    display_field = np.ma.asarray(product_data["field"])
-    if display_min is not None:
-        display_field = np.ma.masked_less(display_field, display_min)
-    # Drop small clusters BEFORE smoothing (QC audit, Dec 2026): smoothing
-    # first inflated tiny specks past the area threshold and smoothed real
-    # tight cells down before the keep-peak check.
-    display_field = drop_small_echo_clusters(
-        display_field, product_data.get("grid_resolution_km"), DISPLAY_MIN_ECHO_AREA_KM2,
-        DISPLAY_KEEP_CLUSTER_PEAK_DBZ)
-    display_field = smooth_masked_field(display_field, DISPLAY_SMOOTH_SIGMA, display_min)
-    if display_min is not None:
-        display_field = np.ma.masked_less(display_field, display_min)
+    display_field = _apply_display_filters(product_data["field"], product_data)
     cmap, norm = make_product_colormap(product_data)
     cmap.set_bad(TRANSPARENT_COLOR)
 

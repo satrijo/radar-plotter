@@ -149,7 +149,7 @@ COMPANION_FIELDS = ("SQI", "RhoHV", "ZDR")
 # Missing the "v" (vertical-polarisation) variants used to make companion
 # lookup silently fail, so QC never ran on dBZv/dBuZv inputs (audit F-03).
 _FIELD_TOKENS = (
-    "uPhiDP", "PhiDP", "RhoHV", "dBuZv", "dBuZ", "MDQI", "CCOR", "ZDR", "KDP", "SQI", "dBZv", "dBZ", "ET",
+    "uPhiDP", "PhiDP", "RhoHV", "dBuZv", "dBuZ", "MDQI", "CCOR", "ZDR", "KDP", "SQI", "dBZv", "dBZ", "ET", "Vv", "V", "W",
 )
 _SOURCE_SUFFIXES = (".vol.nc4", ".vol.nc", ".nc4", ".nc", ".vol", ".cmax", ".cappi", ".ppi")
 
@@ -288,8 +288,7 @@ def _range_centers_km(slice_data):
 def _beam_height_km(slice_data, radar_alt_km):
     """Beam height (km, 4/3 Earth radius) per range bin of one sweep."""
     centres = _range_centers_km(slice_data)
-    ground_range = centres * np.cos(np.deg2rad(float(slice_data["elevation"])))
-    return beam_height_km(ground_range, float(slice_data["elevation"]), radar_alt_km)
+    return beam_height_km(centres, float(slice_data["elevation"]), radar_alt_km)
 
 
 def _sector_ap_trigger(slice_data_list, companions, th):
