@@ -204,6 +204,9 @@ BASEMAP_ATTRIBUTION_FONT_SIZE = 7
 BASEMAP_ATTRIBUTION_ZORDER = 10
 BASEMAP_ATTRIBUTION_BOX_ALPHA = 0.65
 BASEMAP_ATTRIBUTION_BOX_PAD = 1.5
+# One-line hatch legend for CAPPI/PCAPPI coverage zones, drawn on the map
+# itself (bottom-right). Same size as the attribution so it stays subtle.
+COVERAGE_NOTE_FONT_SIZE = 7
 
 GRIDLINE_LINEWIDTH = 0.4
 GRIDLINE_COLOR = "black"

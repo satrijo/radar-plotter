@@ -128,6 +128,7 @@ def run_once(data_file, output_root, product_type):
         "elevations": [item["elevation"] for item in radar_data["slices"]],
         "field": {"name": product_data.get("field_name", "unknown"), "units": product_data.get("value_units", "native"), "value_name": product_data.get("value_name", "Field")},
         "product_definition": product_data.get("product_definition", "derived radar product"),
+        "coverage_note": product_data.get("coverage_note"),
         "aggregation_method": product_data.get("aggregation_method"),
         "beam_height_model": product_data.get("beam_height_model", "effective Earth radius (4/3 Earth radius)"),
         "vertical_interpolation": product_data.get("vertical_interpolation"),

@@ -81,6 +81,7 @@ from radar_products.config import (
     BASEMAP_ATTRIBUTION_X,
     BASEMAP_ATTRIBUTION_Y,
     BASEMAP_ATTRIBUTION_ZORDER,
+    COVERAGE_NOTE_FONT_SIZE,
     BASEMAP_TILE_CACHE_DIR,
     BASEMAP_TILE_INTERPOLATION,
     BASEMAP_TILE_PROVIDER,
@@ -295,6 +296,7 @@ def plot_product(product_data, output_file):
     # (cone of silence); blue hatch = fallback (lowest/nearest beam, not
     # at the promised height). See radar_products/products/cappi.py.
     add_cappi_coverage_overlay(ax, product_data, radar_lon, radar_lat, map_crs)
+    add_cappi_coverage_note(ax, product_data)
 
     elevations = product_data["elevations"]
     min_height, max_height = product_data.get("height_range_km", (np.nan, np.nan))
@@ -440,6 +442,42 @@ def add_cappi_coverage_overlay(ax, product_data, radar_lon, radar_lat, map_crs):
         transform=map_crs,
         zorder=RADAR_IMAGE_ZORDER + 1,
         interpolation="nearest",
+    )
+
+
+def add_cappi_coverage_note(ax, product_data):
+    """One-line hatch legend on the map itself, so the coverage marks are
+    explained where they appear. The side panel only carries the numbers
+    (its row spacing cannot hold a long definition -- verified 7 Dec 2026).
+    Bottom-right, over the sea, with a white box so it reads over the
+    basemap. Only the zones that actually occur are listed."""
+    hole_mask = product_data.get("hole_mask")
+    fallback_mask = product_data.get("fallback_mask")
+    if hole_mask is None and fallback_mask is None:
+        return
+    shape = np.shape(product_data["field"])
+    hole = np.zeros(shape, dtype=bool) if hole_mask is None else np.asarray(hole_mask, dtype=bool)
+    fallback = np.zeros(shape, dtype=bool) if fallback_mask is None else np.asarray(fallback_mask, dtype=bool)
+    if not hole.any() and not fallback.any():
+        return
+    height_range = product_data.get("height_range_km", (float("nan"), float("nan")))
+    height = height_range[0]
+    parts = []
+    if hole.any():
+        parts.append("grey hatch = no data (cone of silence)")
+    if fallback.any():
+        parts.append(f"blue hatch = fallback (lowest beam, not at {height:g} km)")
+    ax.text(
+        0.99,
+        0.02,
+        "  •  ".join(parts),
+        transform=ax.transAxes,
+        ha="right",
+        va="bottom",
+        fontsize=COVERAGE_NOTE_FONT_SIZE,
+        color="black",
+        bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.8, "pad": 2.0},
+        zorder=RADAR_IMAGE_ZORDER + 2,
     )
 
 

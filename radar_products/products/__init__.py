@@ -43,13 +43,19 @@ def finalize_product(product_data, product_type):
         hole = product_data.get("hole_fraction", 0.0)
         height_range = product_data.get("height_range_km", (float("nan"), float("nan")))
         height = height_range[0]
+        # Short on purpose: the side panel allocates ~0.008 axes fraction
+        # per wrapped line, so a long definition overflows into the next
+        # row (verified on the 7 Dec 2026 render). The full hatch legend
+        # lives on the map itself (add_cappi_coverage_note) and in the
+        # manifest (coverage_note).
         product_data["product_definition"] = (
-            "constant-altitude plan position indicator with vertical "
-            "interpolation (linear-Z for dBZ); "
-            f"bracketed {bracketed:.1%}, fallback {fallback:.1%} "
-            f"of valid pixels; no-data hole {hole:.1%} of grid -- "
-            "hatched grey = no data (cone of silence), "
-            f"hatched blue = fallback (lowest beam, not at {height:g} km)"
+            "CAPPI, vertical interp. (linear-Z); "
+            f"bracketed {bracketed:.0%}, fallback {fallback:.0%}, "
+            f"hole {hole:.1%}"
+        )
+        product_data["coverage_note"] = (
+            "Hatched grey = no data (cone of silence); hatched blue = "
+            f"fallback (lowest beam, not at {height:g} km)"
         )
     elif product_type == "pcappi":
         fallback = product_data.get("fallback_fraction", 0.0)
