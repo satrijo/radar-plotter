@@ -155,6 +155,34 @@ _SOURCE_SUFFIXES = (".vol.nc4", ".vol.nc", ".nc4", ".nc", ".vol", ".cmax", ".cap
 
 REFLECTIVITY_FIELDS = {"dbz", "dbzv", "dbuz", "dbuzv"}
 
+# Per-gate polar QC bitmask (uint16) attached as slice_data["qc_flags"].
+# Each bit records whether that rule matched the gate; a kept gate has 0.
+BIT_NOISE = np.uint16(1)
+BIT_CLUTTER = np.uint16(2)
+BIT_SEVERE = np.uint16(4)
+BIT_BIO = np.uint16(8)
+BIT_NEAR_RING = np.uint16(16)
+BIT_SECTOR_AP = np.uint16(32)
+BIT_SPECKLE = np.uint16(64)
+QC_FLAG_MASKS = (
+    BIT_NOISE,
+    BIT_CLUTTER,
+    BIT_SEVERE,
+    BIT_BIO,
+    BIT_NEAR_RING,
+    BIT_SECTOR_AP,
+    BIT_SPECKLE,
+)
+QC_FLAG_MEANINGS = (
+    "noise",
+    "clutter",
+    "severe_clutter",
+    "biological",
+    "near_radar_severe",
+    "sector_ap",
+    "speckle",
+)
+
 
 def _field_stem(name: str) -> str | None:
     """Return the shared timestamp stem of a vendor field file, or None."""
@@ -425,8 +453,10 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
 
     for slice_data in slice_data_list:
         dbz = _as_float(slice_data["field"])
+        qc_flags = np.zeros(dbz.shape, dtype=np.uint16)
         valid = np.isfinite(dbz)
         if not valid.any():
+            slice_data["qc_flags"] = qc_flags
             continue
 
         keep = valid.copy()
@@ -440,8 +470,10 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
         if sqi is not None:
             bad = valid & np.isfinite(sqi) & (sqi < th["noise_sqi_min"]) \
                 & (dbz < th["noise_dbz_max"])
-            keep &= ~bad
+            qc_flags[bad] |= BIT_NOISE
             counts["removed_noise"] = int(bad.sum())
+            counts["unique_removed_noise"] = int((keep & bad).sum())
+            keep &= ~bad
 
         rho_slice = _match_by_elevation(companions.get("RhoHV", []), slice_data["elevation"])
         rho = _aligned_companion_field(slice_data, rho_slice)
@@ -450,8 +482,10 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
         if rho is not None:
             bad = valid & np.isfinite(rho) & (rho < th["clutter_rhohv_max"]) \
                 & (dbz < th["clutter_dbz_max"])
-            keep &= ~bad
+            qc_flags[bad] |= BIT_CLUTTER
             counts["removed_clutter"] = int(bad.sum())
+            counts["unique_removed_clutter"] = int((keep & bad).sum())
+            keep &= ~bad
 
             # Severe-clutter tier: strong low-elevation echo with very low
             # correlation.  No 30 dBZ ceiling here (capped at 70 dBZ); the
@@ -460,10 +494,13 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
                 bad = valid & np.isfinite(rho) \
                     & (rho < th["severe_clutter_rhohv_max"]) \
                     & (dbz < th["severe_clutter_dbz_max"])
-                keep &= ~bad
+                qc_flags[bad] |= BIT_SEVERE
                 counts["removed_severe_clutter"] = int(bad.sum())
+                counts["unique_removed_severe_clutter"] = int((keep & bad).sum())
+                keep &= ~bad
             else:
                 counts["removed_severe_clutter"] = 0
+                counts["unique_removed_severe_clutter"] = 0
 
         zdr_slice = _match_by_elevation(companions.get("ZDR", []), slice_data["elevation"])
         zdr = _aligned_companion_field(slice_data, zdr_slice)
@@ -473,8 +510,10 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
             bad = valid & np.isfinite(zdr) & np.isfinite(rho) \
                 & (zdr > th["bio_zdr_min"]) & (rho < th["bio_rhohv_max"]) \
                 & (dbz < th["bio_dbz_max"])
-            keep &= ~bad
+            qc_flags[bad] |= BIT_BIO
             counts["removed_biological"] = int(bad.sum())
+            counts["unique_removed_biological"] = int((keep & bad).sum())
+            keep &= ~bad
 
         for field_name in skipped:
             report["companion_skipped"].append({
@@ -484,9 +523,11 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
 
         # Fallback rules (Dec 2026) -- interim bridge until the static
         # clutter-frequency map exists.  Both run in polar space after the
-        # companion-moment checks and before despeckle.  The per-rule
-        # counts follow the existing convention: gates matching the rule
-        # (on valid gates), not gates uniquely removed by it.
+        # companion-moment checks and before despeckle.  The ``removed_*``
+        # counts follow the existing convention (matches on raw valid gates)
+        # for backward compatibility with scripts/radar_stats.py; the paired
+        # ``unique_removed_*`` counters count newly-masked gates in rule
+        # order and sum to ``removed_total``.
         heights = None
         if th["near_radar_ring_enabled"] or th["sector_ap_enabled"]:
             heights = _beam_height_km(slice_data, radar_alt_km)
@@ -504,12 +545,16 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
                 bad = valid & ring & np.isfinite(rho) \
                     & (rho < th["severe_clutter_rhohv_max"]) \
                     & (dbz < th["severe_clutter_dbz_max"])
-                keep &= ~bad
+                qc_flags[bad] |= BIT_NEAR_RING
                 counts["removed_near_radar_severe"] = int(bad.sum())
+                counts["unique_removed_near_radar_severe"] = int((keep & bad).sum())
+                keep &= ~bad
             else:
                 counts["removed_near_radar_severe"] = 0
+                counts["unique_removed_near_radar_severe"] = 0
         else:
             counts["removed_near_radar_severe"] = 0
+            counts["unique_removed_near_radar_severe"] = 0
 
         if th["sector_ap_enabled"] and sector_triggered \
                 and float(slice_data["elevation"]) <= th["sector_ap_max_elevation_deg"]:
@@ -531,6 +576,7 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
                     defect |= np.isfinite(rho) & (rho < th["sector_ap_rhohv_max"])
                 if sqi is None and rho is None:
                     counts["removed_sector_ap"] = 0
+                    counts["unique_removed_sector_ap"] = 0
                 else:
                     support = np.zeros_like(valid)
                     if aloft_support is not None:
@@ -538,12 +584,16 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
                             aloft_support, aloft_slice, slice_data)
                     bad = valid & geometry & defect \
                         & (dbz < th["sector_ap_dbz_max"]) & ~support
-                    keep &= ~bad
+                    qc_flags[bad] |= BIT_SECTOR_AP
                     counts["removed_sector_ap"] = int(bad.sum())
+                    counts["unique_removed_sector_ap"] = int((keep & bad).sum())
+                    keep &= ~bad
             else:
                 counts["removed_sector_ap"] = 0
+                counts["unique_removed_sector_ap"] = 0
         else:
             counts["removed_sector_ap"] = 0
+            counts["unique_removed_sector_ap"] = 0
 
         if th["despeckle"]:
             # Only erode weak echo.  A lone strong gate may still be a real
@@ -551,8 +601,10 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
             weak = keep & (dbz < th["despeckle_dbz_max"])
             neighbours = _neighbour_count(keep)
             isolated = weak & (neighbours < th["despeckle_min_neighbours"])
-            keep &= ~isolated
+            qc_flags[isolated] |= BIT_SPECKLE
             counts["removed_speckle"] = int(isolated.sum())
+            counts["unique_removed_speckle"] = int(isolated.sum())
+            keep &= ~isolated
 
         removed = int((valid & ~keep).sum())
         counts["range_bands_km"] = _removed_by_range_band(
@@ -567,8 +619,52 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
         })
 
         slice_data["field"] = np.ma.masked_where(~keep, np.ma.masked_invalid(dbz))
+        slice_data["qc_flags"] = qc_flags
 
     report["removed_fraction"] = (
         report["removed_total"] / report["gates_total"] if report["gates_total"] else 0.0
     )
     return slice_data_list, report
+
+
+def resample_qc_flags_to_grid(qc_slices, x_km, y_km):
+    """Bitwise-OR nearest-neighbour resample of polar ``qc_flags`` onto (y, x).
+
+    Used on demand by NetCDF export so Cartesian products can expose a
+    CF-compatible ``qc_flags`` layer without slowing down image-only renders.
+    """
+    x_arr = np.asarray(x_km, dtype=float)
+    y_arr = np.asarray(y_km, dtype=float)
+    x_grid, y_grid = np.meshgrid(x_arr, y_arr)
+    ground_range_km = np.hypot(x_grid, y_grid)
+    azimuth_deg = (np.degrees(np.arctan2(x_grid, y_grid)) + 360.0) % 360.0
+    out = np.zeros(ground_range_km.shape, dtype=np.uint16)
+    for item in qc_slices or ():
+        flags = item.get("qc_flags")
+        if flags is None:
+            continue
+        flags_arr = np.asarray(flags, dtype=np.uint16)
+        if flags_arr.ndim != 2 or not np.any(flags_arr):
+            continue
+        az = np.mod(np.asarray(item["azimuth_centers"], dtype=float), 360.0)
+        edges = np.asarray(item["range_edges_km"], dtype=float)
+        if az.size != flags_arr.shape[0] or edges.size != flags_arr.shape[1] + 1:
+            continue
+        order = np.argsort(az, kind="stable")
+        sorted_az = az[order]
+        ext_az = np.concatenate(([sorted_az[-1] - 360.0], sorted_az, [sorted_az[0] + 360.0]))
+        ext_idx = np.concatenate(([order[-1]], order, [order[0]]))
+        pos = np.searchsorted(ext_az, azimuth_deg)
+        pos = np.clip(pos, 1, ext_az.size - 1)
+        left_d = azimuth_deg - ext_az[pos - 1]
+        right_d = ext_az[pos] - azimuth_deg
+        row = np.where(left_d <= right_d, ext_idx[pos - 1], ext_idx[pos])
+        cos_el = np.cos(np.deg2rad(float(item["elevation"])))
+        if cos_el <= 0.0:
+            continue
+        slant_range_km = ground_range_km / cos_el
+        col = np.searchsorted(edges, slant_range_km, side="right") - 1
+        in_bounds = (col >= 0) & (col < flags_arr.shape[1])
+        if np.any(in_bounds):
+            out[in_bounds] |= flags_arr[row[in_bounds], col[in_bounds]]
+    return out

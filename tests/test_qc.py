@@ -338,3 +338,89 @@ def test_sector_ap_aloft_veto_protects_rain(monkeypatch, tmp_path):
     assert report["sector_ap_triggered"] is True
     assert report["sweeps"][1]["removed_sector_ap"] == 0
     assert not np.ma.is_masked(out[1]["field"][20, 50])
+
+
+def test_qc_flags_bitmask_and_unique_counts(monkeypatch, tmp_path):
+    """Per-gate uint16 qc_flags and unique_removed_* counters stay exact and
+    backward-compatible with the raw removed_* match counts."""
+    shape = (8, 12)
+    dbz_05 = np.full(shape, np.nan)
+    dbz_05[:5, :8] = 35.0
+    sqi_05 = np.full(shape, 0.95)
+    rho_05 = np.full(shape, 0.98)
+    zdr_05 = np.full(shape, 0.2)
+
+    # Gate (1, 1): matches noise + clutter + severe; uniquely removed by noise.
+    dbz_05[1, 1] = 15.0
+    sqi_05[1, 1] = 0.10
+    rho_05[1, 1] = 0.50
+    # Gate (1, 3): matches clutter + bio; uniquely removed by clutter.
+    dbz_05[1, 3] = 18.0
+    rho_05[1, 3] = 0.70
+    zdr_05[1, 3] = 5.5
+    # Gate (1, 5): matches severe only (>30 dBZ, low RhoHV at 0.5 deg).
+    dbz_05[1, 5] = 45.0
+    rho_05[1, 5] = 0.45
+    # Gate (3, 1): matches bio only (0.80 <= RhoHV < 0.90, high ZDR, <25 dBZ).
+    dbz_05[3, 1] = 18.0
+    rho_05[3, 1] = 0.85
+    zdr_05[3, 1] = 5.5
+    # Gate (7, 10): isolated weak gate in empty area -> despeckle only.
+    dbz_05[7, 10] = 18.0
+
+    # Sweep at 6.2 deg with one near-radar severe gate inside 0-10 km / <=2 km.
+    dbz_62 = np.full(shape, np.nan)
+    dbz_62[:5, :8] = 35.0
+    sqi_62 = np.full(shape, 0.95)
+    rho_62 = np.full(shape, 0.98)
+    zdr_62 = np.full(shape, 0.2)
+    dbz_62[2, 6] = 45.0
+    rho_62[2, 6] = 0.45
+
+    monkeypatch.setattr(qc, "load_companion_slices", _fake_companions_for({
+        0.5: (sqi_05, rho_05, zdr_05),
+        6.2: (sqi_62, rho_62, zdr_62),
+    }))
+    monkeypatch.setattr(qc, "companion_paths", lambda path: {})
+
+    slices = [
+        _slice_with_geometry(dbz_05, elevation=0.5, azimuth_start=0.0, range_bin_km=0.5),
+        _slice_with_geometry(dbz_62, elevation=6.2, azimuth_start=0.0, range_bin_km=0.5),
+    ]
+    out, report = qc.apply_quality_control(slices, tmp_path / "x.vol.nc4")
+
+    f0 = out[0]["qc_flags"]
+    assert f0.dtype == np.uint16
+    assert f0.shape == shape
+    assert f0[1, 1] == (qc.BIT_NOISE | qc.BIT_CLUTTER | qc.BIT_SEVERE)
+    assert f0[1, 3] == (qc.BIT_CLUTTER | qc.BIT_BIO)
+    assert f0[1, 5] == qc.BIT_SEVERE
+    assert f0[3, 1] == qc.BIT_BIO
+    assert f0[7, 10] == qc.BIT_SPECKLE
+    assert f0[3, 3] == 0  # kept gate
+    assert f0[7, 11] == 0  # originally NaN gate
+
+    c0 = report["sweeps"][0]
+    assert c0["removed_noise"] == 1 and c0["unique_removed_noise"] == 1
+    assert c0["removed_clutter"] == 2 and c0["unique_removed_clutter"] == 1
+    assert c0["removed_severe_clutter"] == 2 and c0["unique_removed_severe_clutter"] == 1
+    assert c0["removed_biological"] == 2 and c0["unique_removed_biological"] == 1
+    assert c0["removed_speckle"] == 1 and c0["unique_removed_speckle"] == 1
+    assert c0["removed_total"] == 5
+    assert sum(v for k, v in c0.items() if k.startswith("unique_removed_")) == c0["removed_total"]
+
+    f1 = out[1]["qc_flags"]
+    c1 = report["sweeps"][1]
+    assert f1[2, 6] == qc.BIT_NEAR_RING
+    assert c1["removed_near_radar_severe"] == 1
+    assert c1["unique_removed_near_radar_severe"] == 1
+    assert sum(v for k, v in c1.items() if k.startswith("unique_removed_")) == c1["removed_total"]
+
+    # Also verify BIT_SECTOR_AP and unique_removed_sector_ap on a ducting scan.
+    sec_slices = _sector_ap_volume(monkeypatch, trigger_on=True)
+    sec_out, sec_report = qc.apply_quality_control(sec_slices, tmp_path / "x.vol.nc4")
+    assert sec_out[1]["qc_flags"][20, 50] & qc.BIT_SECTOR_AP
+    assert sec_out[1]["qc_flags"][42, 42] == 0
+    assert sec_out[1]["qc_flags"][5, 50] == 0
+    for sw in sec_report["sweeps"]:
+        assert sum(v for k, v in sw.items() if k.startswith("unique_removed_")) == sw["removed_total"]

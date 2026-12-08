@@ -142,7 +142,17 @@ from radar_products.config import (
     USE_BASEMAP_TILES,
 )
 from radar_products.processing import smooth_masked_field
-from radar_products.qc import is_reflectivity_field
+from radar_products.products.cappi import (
+    COVERAGE_FLAG_MEANINGS,
+    COVERAGE_FLAG_NONE,
+    COVERAGE_FLAG_VALUES,
+)
+from radar_products.qc import (
+    QC_FLAG_MASKS,
+    QC_FLAG_MEANINGS,
+    is_reflectivity_field,
+    resample_qc_flags_to_grid,
+)
 from radar_products.field_specs import apply_field_spec, make_field_colormap
 from radar_products.map_layers import add_basemap_tiles, add_kecamatan_overlay, add_map_guides, add_osm_attribution
 from radar_products.annotations import (
@@ -200,10 +210,23 @@ def _apply_display_filters(field, product_data):
     return display_field
 
 
+def _attach_display_peaks(product_data, display_field):
+    """Record both pre-display-filter (raw) and post-display-filter peaks."""
+    raw = product_data.get(
+        "peak_raw",
+        product_data.get("peak_value", product_data.get("peak_dbz")),
+    )
+    arr = np.ma.filled(np.ma.asarray(display_field, dtype=float), np.nan)
+    finite = np.isfinite(arr)
+    product_data["peak_raw"] = float(raw) if raw is not None and np.isfinite(raw) else np.nan
+    product_data["peak_display"] = float(np.nanmax(arr[finite])) if np.any(finite) else np.nan
+
+
 def render_elevation_frame(slice_data):
     elevation_data = build_ppi(slice_data)
     elevation_data = apply_field_spec(elevation_data)
     display_field = _apply_display_filters(elevation_data["field"], elevation_data)
+    _attach_display_peaks(elevation_data, display_field)
     cmap, norm = make_field_colormap(elevation_data)
     cmap.set_bad(TRANSPARENT_COLOR)
 
@@ -266,6 +289,7 @@ def plot_product(product_data, output_file):
     output_file.parent.mkdir(parents=True, exist_ok=True)
     product_data = apply_field_spec(product_data)
     display_field = _apply_display_filters(product_data["field"], product_data)
+    _attach_display_peaks(product_data, display_field)
     cmap, norm = make_product_colormap(product_data)
     cmap.set_bad(TRANSPARENT_COLOR)
 
@@ -405,24 +429,55 @@ def radar_km_to_mercator_extent(radar_lon, radar_lat, extent_km):
     return (min(xs), max(xs), min(ys), max(ys))
 
 
-def _coverage_hatch_texture(hole_mask, fallback_mask):
+def _is_pseudo_cappi(product_data):
+    return (
+        str(product_data.get("product_type", "")).lower() == "pcappi"
+        or bool(product_data.get("is_pseudo_cappi"))
+        or str(product_data.get("product_label", "")).upper().startswith("PCAPPI")
+    )
+
+
+def _coverage_hatch_texture(hole_mask, fallback_mask, broken_bracket_mask=None):
     """RGBA texture for CAPPI/PCAPPI coverage zones, in grid coordinates.
 
     Grey diagonal stripes on no-data hole cells (cone of silence), blue
-    opposite-diagonal stripes on fallback cells; transparent elsewhere.
-    Stripe period 7 cells (~0.35 km at 0.05 km resolution) stays visible
-    at the 3900 px output width without hiding the basemap underneath.
+    opposite-diagonal stripes on fallback cells, amber horizontal stripes
+    on QC-broken bracket cells; transparent elsewhere. Stripe period 7
+    cells (~0.35 km at 0.05 km resolution) stays visible at the 3900 px
+    output width without hiding the basemap underneath.
     """
     rows = np.arange(hole_mask.shape[0])[:, None]
     cols = np.arange(hole_mask.shape[1])[None, :]
     rgba = np.zeros((*hole_mask.shape, 4), dtype=float)
     hole_stripe = ((rows + cols) % 7) < 2
     fallback_stripe = ((rows - cols) % 7) < 2
+    broken_stripe = (rows % 7) < 2
     hole = hole_mask & hole_stripe
     rgba[hole] = (0.25, 0.25, 0.25, 0.85)
     fallback = fallback_mask & fallback_stripe & ~hole_mask
     rgba[fallback] = (0.10, 0.35, 0.75, 0.75)
+    if broken_bracket_mask is not None:
+        broken = broken_bracket_mask & broken_stripe & ~hole_mask & ~fallback_mask
+        rgba[broken] = (0.85, 0.45, 0.05, 0.80)
     return rgba
+
+
+def _resolved_coverage_masks(product_data):
+    hole_mask = product_data.get("hole_mask")
+    fallback_mask = product_data.get("fallback_mask")
+    broken_mask = product_data.get("broken_bracket_mask")
+    if hole_mask is None and fallback_mask is None and broken_mask is None:
+        return None, None, None
+    field = np.ma.asarray(product_data["field"])
+    shape = np.shape(field)
+    hole = np.zeros(shape, dtype=bool) if hole_mask is None else np.asarray(hole_mask, dtype=bool)
+    fallback = np.zeros(shape, dtype=bool) if fallback_mask is None else np.asarray(fallback_mask, dtype=bool)
+    broken = np.zeros(shape, dtype=bool) if broken_mask is None else np.asarray(broken_mask, dtype=bool)
+    if _is_pseudo_cappi(product_data):
+        # Never hatch or label filled PCAPPI pixels as "no data".
+        filled = ~np.ma.getmaskarray(field) & np.isfinite(np.ma.filled(field, np.nan))
+        hole = hole & ~filled
+    return hole, fallback, broken
 
 
 def add_cappi_coverage_overlay(ax, product_data, radar_lon, radar_lat, map_crs):
@@ -432,17 +487,11 @@ def add_cappi_coverage_overlay(ax, product_data, radar_lon, radar_lat, map_crs):
     are in the same grid orientation and extent as the radar field, so the
     overlay reuses its extent/transform with origin="lower".
     """
-    hole_mask = product_data.get("hole_mask")
-    fallback_mask = product_data.get("fallback_mask")
-    if hole_mask is None and fallback_mask is None:
-        return
-    shape = np.shape(product_data["field"])
-    hole = np.zeros(shape, dtype=bool) if hole_mask is None else np.asarray(hole_mask, dtype=bool)
-    fallback = np.zeros(shape, dtype=bool) if fallback_mask is None else np.asarray(fallback_mask, dtype=bool)
-    if not hole.any() and not fallback.any():
+    hole, fallback, broken = _resolved_coverage_masks(product_data)
+    if hole is None or (not hole.any() and not fallback.any() and not broken.any()):
         return
     ax.imshow(
-        _coverage_hatch_texture(hole, fallback),
+        _coverage_hatch_texture(hole, fallback, broken),
         origin="lower",
         extent=radar_km_to_mercator_extent(radar_lon, radar_lat, product_data["extent"]),
         transform=map_crs,
@@ -457,22 +506,20 @@ def add_cappi_coverage_note(ax, product_data):
     (its row spacing cannot hold a long definition -- verified 7 Dec 2026).
     Bottom-right, over the sea, with a white box so it reads over the
     basemap. Only the zones that actually occur are listed."""
-    hole_mask = product_data.get("hole_mask")
-    fallback_mask = product_data.get("fallback_mask")
-    if hole_mask is None and fallback_mask is None:
-        return
-    shape = np.shape(product_data["field"])
-    hole = np.zeros(shape, dtype=bool) if hole_mask is None else np.asarray(hole_mask, dtype=bool)
-    fallback = np.zeros(shape, dtype=bool) if fallback_mask is None else np.asarray(fallback_mask, dtype=bool)
-    if not hole.any() and not fallback.any():
+    hole, fallback, broken = _resolved_coverage_masks(product_data)
+    if hole is None or (not hole.any() and not fallback.any() and not broken.any()):
         return
     height_range = product_data.get("height_range_km", (float("nan"), float("nan")))
     height = height_range[0]
+    is_pcappi = _is_pseudo_cappi(product_data)
     parts = []
     if hole.any():
         parts.append("grey hatch = no data (cone of silence)")
     if fallback.any():
-        parts.append(f"blue hatch = fallback (lowest beam, not at {height:g} km)")
+        beam_word = "nearest beam" if is_pcappi else "lowest beam"
+        parts.append(f"blue hatch = fallback ({beam_word}, not at {height:g} km)")
+    if broken.any():
+        parts.append("amber hatch = QC-masked bracket (no interpolation)")
     ax.text(
         0.99,
         0.02,
@@ -582,6 +629,40 @@ def save_product_netcdf(product_data, output_file):
         product_var.coordinates = "lat lon"
         product_var.grid_mapping = "crs"
 
+        field_shape = product_data["field"].shape
+        coverage_flag = product_data.get("coverage_flag")
+        if coverage_flag is not None and np.shape(coverage_flag) == field_shape:
+            cov_var = nc.createVariable(
+                "coverage_flag",
+                "u1",
+                ("y", "x"),
+                fill_value=np.uint8(COVERAGE_FLAG_NONE),
+                zlib=True,
+            )
+            cov_var[:] = np.asarray(coverage_flag, dtype=np.uint8)
+            cov_var.long_name = "CAPPI/PCAPPI vertical coverage provenance flag"
+            cov_var.flag_values = np.array(COVERAGE_FLAG_VALUES, dtype=np.uint8)
+            cov_var.flag_meanings = " ".join(COVERAGE_FLAG_MEANINGS)
+            cov_var.coordinates = "lat lon"
+            cov_var.grid_mapping = "crs"
+
+        qc_flags = product_data.get("qc_flags")
+        if qc_flags is None and product_data.get("_qc_flag_slices"):
+            qc_flags = resample_qc_flags_to_grid(
+                product_data["_qc_flag_slices"],
+                product_data["x_km"],
+                product_data["y_km"],
+            )
+        if qc_flags is not None and np.shape(qc_flags) == field_shape:
+            # Omit fill_value so 0 (no QC flags / kept gate) is never masked.
+            qcf_var = nc.createVariable("qc_flags", "u2", ("y", "x"), zlib=True)
+            qcf_var[:] = np.asarray(qc_flags, dtype=np.uint16)
+            qcf_var.long_name = "Polar QC rejection bitmask resampled to product grid"
+            qcf_var.flag_masks = np.array(QC_FLAG_MASKS, dtype=np.uint16)
+            qcf_var.flag_meanings = " ".join(QC_FLAG_MEANINGS)
+            qcf_var.coordinates = "lat lon"
+            qcf_var.grid_mapping = "crs"
+
         nc.Conventions = "CF-1.8"
         nc.software_version = get_version()
         nc.source_file = product_data.get("source_file", str(DATA_FILE))
@@ -608,5 +689,19 @@ def save_product_netcdf(product_data, output_file):
         nc.qc_status = str(qc.get("status", "unknown"))
         if qc.get("gates_total"):
             nc.qc_removed_fraction = float(qc.get("removed_total", 0)) / float(qc["gates_total"])
+        if "sector_ap_triggered" in qc:
+            nc.qc_sector_ap_triggered = int(bool(qc["sector_ap_triggered"]))
+        med_sqi = qc.get("sector_ap_median_sqi_05deg")
+        if med_sqi is not None and np.isfinite(med_sqi):
+            nc.qc_sector_ap_median_sqi_05deg = float(med_sqi)
+        raw_peak = product_data.get(
+            "peak_raw",
+            product_data.get("peak_value", product_data.get("peak_dbz")),
+        )
+        if raw_peak is not None and np.isfinite(raw_peak):
+            nc.peak_raw = float(raw_peak)
+        display_peak = product_data.get("peak_display")
+        if display_peak is not None and np.isfinite(display_peak):
+            nc.peak_display = float(display_peak)
 
 

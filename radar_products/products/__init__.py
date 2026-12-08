@@ -28,7 +28,12 @@ def finalize_product(product_data, product_type):
         aggregation = product_data.get("aggregation_method", "maximum_over_elevations")
         labels = {
             "vendor_prebuilt": ("CMAX (vendor prebuilt)", "vendor prebuilt CMAX product -- aggregation and filtering by vendor"),
-            "maximum_over_elevations": ("CMAX" if reflectivity else f"MAX {field_name}", "maximum reflectivity across elevations" if reflectivity else f"maximum {field_name} across elevations"),
+            "maximum_over_elevations": (
+                "CMAX" if reflectivity else f"MAX {field_name}",
+                "column max across elevations (0-25 km; NOT surface rain)"
+                if reflectivity
+                else f"maximum {field_name} across elevations",
+            ),
             "minimum_over_elevations": (f"MIN {field_name}", f"minimum {field_name} across elevations"),
             "maximum_absolute_velocity_over_elevations": (f"MAXABS {field_name}", f"maximum absolute {field_name} across elevations"),
             "lowest_available_elevation": (f"LOWEST {field_name}", f"lowest available elevation {field_name}"),
@@ -57,9 +62,20 @@ def finalize_product(product_data, product_type):
             "Hatched grey = no data (cone of silence); hatched blue = "
             f"fallback (lowest beam, not at {height:g} km)"
         )
+        if product_data.get("broken_bracket_fraction", 0.0) > 0.0:
+            product_data["coverage_note"] += "; hatched amber = QC-masked bracket"
     elif product_type == "pcappi":
         fallback = product_data.get("fallback_fraction", 0.0)
+        height_range = product_data.get("height_range_km", (float("nan"), float("nan")))
+        height = height_range[0]
         product_data["product_definition"] = f"pseudo-CAPPI using nearest available beam; fallback {fallback:.1%} of valid pixels"
+        product_data["coverage_note"] = (
+            f"Hatched blue = fallback (nearest beam, not at {height:g} km)"
+        )
+        if product_data.get("hole_fraction", 0.0) > 0.0:
+            product_data["coverage_note"] = (
+                "Hatched grey = no data (cone of silence); " + product_data["coverage_note"]
+            )
     elif product_type == "sri":
         # Audit F-04: state the relation, the input layer, the cap and
         # the uncertainty on the product itself, not only in the docs.
@@ -69,6 +85,24 @@ def finalize_product(product_data, product_type):
             "estimate only -- may differ ~2x between rain regimes)"
         )
     return apply_field_spec(product_data)
+
+
+def _attach_qc_flag_slices(product_data, slice_data_list):
+    """Keep lightweight references to polar qc_flags for on-demand NetCDF export."""
+    if not slice_data_list or product_data.get("qc_flags") is not None:
+        return product_data
+    flag_slices = []
+    for item in slice_data_list:
+        if item.get("qc_flags") is not None:
+            flag_slices.append({
+                "elevation": item["elevation"],
+                "azimuth_centers": item["azimuth_centers"],
+                "range_edges_km": item["range_edges_km"],
+                "qc_flags": item["qc_flags"],
+            })
+    if flag_slices:
+        product_data["_qc_flag_slices"] = flag_slices
+    return product_data
 
 
 def build_product(product_type, radar_data):
@@ -85,27 +119,36 @@ def build_product(product_type, radar_data):
                 radar_data["radar_site"],
             )
         product_data["metadata"] = radar_data["metadata"]
+        _attach_qc_flag_slices(product_data, slice_data_list)
         return finalize_product(product_data, product_type)
 
     if product_type == "ppi":
         slice_data = select_nearest_elevation(slice_data_list, PPI_ELEVATION_DEG)
-        return finalize_product(build_ppi(slice_data), product_type)
+        product_data = build_ppi(slice_data)
+        _attach_qc_flag_slices(product_data, [slice_data])
+        return finalize_product(product_data, product_type)
 
     if product_type == "cappi":
-        return finalize_product(build_cappi(
+        product_data = build_cappi(
             slice_data_list, GRID_RESOLUTION_KM, radar_data["time_label"],
             radar_data["radar_site"], CAPPI_HEIGHT_KM, pseudo=False,
-        ), product_type)
+        )
+        _attach_qc_flag_slices(product_data, slice_data_list)
+        return finalize_product(product_data, product_type)
 
     if product_type == "pcappi":
-        return finalize_product(build_pcappi(
+        product_data = build_pcappi(
             slice_data_list, GRID_RESOLUTION_KM, radar_data["time_label"],
             radar_data["radar_site"], PCAPPI_HEIGHT_KM,
-        ), product_type)
+        )
+        _attach_qc_flag_slices(product_data, slice_data_list)
+        return finalize_product(product_data, product_type)
 
     if product_type == "sri":
         slice_data = select_nearest_elevation(slice_data_list, SRI_ELEVATION_DEG)
-        return finalize_product(build_sri(slice_data), product_type)
+        product_data = build_sri(slice_data)
+        _attach_qc_flag_slices(product_data, [slice_data])
+        return finalize_product(product_data, product_type)
 
     supported = ", ".join(SUPPORTED_PRODUCTS)
     raise ValueError(f"Unsupported PRODUCT_TYPE {product_type!r}. Supported: {supported}")

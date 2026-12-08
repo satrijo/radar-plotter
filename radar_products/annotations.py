@@ -83,14 +83,28 @@ def qc_label(product_data):
     removed = report.get("removed_total", 0)
     total = report.get("gates_total", 0)
     share = (removed / total * 100.0) if total else 0.0
-    return f"mask applied (SQI/RhoHV/ZDR); {removed} gates removed ({share:.1f}%)"
+    label = f"mask applied (SQI/RhoHV/ZDR); {removed} gates removed ({share:.1f}%)"
+    if report.get("sector_ap_triggered"):
+        med = report.get("sector_ap_median_sqi_05deg")
+        if med is not None and np.isfinite(med):
+            label += f"; sea-AP ducting (med SQI {med:.2f})"
+        else:
+            label += "; sea-AP ducting"
+    return label
 
 
 def format_peak_value(product_data, value_units):
-    value = product_data.get("peak_value", product_data.get("peak_dbz"))
-    if value is None or not np.isfinite(value):
+    raw = product_data.get("peak_raw", product_data.get("peak_value", product_data.get("peak_dbz")))
+    if raw is None or not np.isfinite(raw):
         return f"n/a {value_units}".strip()
-    return f"{value:.2f} {value_units}".strip()
+    if "peak_display" not in product_data:
+        return f"{raw:.2f} {value_units} (pre-smooth)".strip()
+    display = product_data.get("peak_display")
+    if display is None or not np.isfinite(display):
+        return f"{raw:.2f} {value_units} (raw; map n/a)".strip()
+    if np.isclose(raw, display, atol=0.005):
+        return f"{raw:.2f} {value_units}".strip()
+    return f"{raw:.2f} {value_units} (raw; map {display:.2f})".strip()
 
 
 def source_format_label(value):

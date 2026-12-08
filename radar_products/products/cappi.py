@@ -1,7 +1,29 @@
 import numpy as np
 
+from radar_products.config import MISSING_VALUE_THRESHOLD
 from radar_products.metadata import format_scan_time_for_panel
 from radar_products.processing import grid_azimuth_degrees, make_cartesian_grid, sample_slice_on_cartesian_grid
+
+COVERAGE_FLAG_BRACKETED = 0
+COVERAGE_FLAG_FALLBACK_BELOW = 1
+COVERAGE_FLAG_CONE_OF_SILENCE = 2
+COVERAGE_FLAG_QC_BROKEN_BRACKET = 3
+COVERAGE_FLAG_FALLBACK_ABOVE_PCAPPI = 4
+COVERAGE_FLAG_NONE = 255
+COVERAGE_FLAG_VALUES = (
+    COVERAGE_FLAG_BRACKETED,
+    COVERAGE_FLAG_FALLBACK_BELOW,
+    COVERAGE_FLAG_CONE_OF_SILENCE,
+    COVERAGE_FLAG_QC_BROKEN_BRACKET,
+    COVERAGE_FLAG_FALLBACK_ABOVE_PCAPPI,
+)
+COVERAGE_FLAG_MEANINGS = (
+    "bracketed",
+    "fallback_below",
+    "cone_of_silence",
+    "qc_broken_bracket",
+    "fallback_above_pcappi",
+)
 
 
 def build_cappi(slice_data_list, grid_resolution_km, time_label, radar_site, target_height_km, pseudo=False, fallback_mode=None):
@@ -35,9 +57,57 @@ def build_cappi(slice_data_list, grid_resolution_km, time_label, radar_site, tar
         field_name=slice_data_list[0]["field_name"],
         fallback_mode=fallback_mode, return_provenance=True,
     )
-    hole_mask = geometric_hole_mask(height_slices, sampled_slices, target_height_km)
+    raw_slice_data_list = [
+        {
+            **item,
+            "field": np.ma.masked_less(
+                np.ma.masked_invalid(np.ma.getdata(item["field"])),
+                MISSING_VALUE_THRESHOLD,
+            ),
+        }
+        for item in slice_data_list
+    ]
+    raw_sampled_slices, _ = sample_volume_on_cartesian_grid(
+        raw_slice_data_list, ground_range_km, azimuth_degrees, radar_site["alt_km"]
+    )
+    _, _, bracketed_raw_mask = vertical_interpolate_to_height(
+        raw_sampled_slices, height_slices, target_height_km,
+        field_name=slice_data_list[0]["field_name"],
+        fallback_mode="none", return_provenance=True,
+    )
+    geom_cone = geometric_hole_mask(
+        height_slices,
+        sampled_slices,
+        target_height_km,
+        ground_range_km=ground_range_km,
+        max_stop_range_km=source_range,
+    )
     finite = np.isfinite(field)
-    fractions = coverage_fractions(field, fallback_mask, bracketed_mask, hole_mask)
+    # Never mark filled PCAPPI pixels as "no data": for CAPPI (below_only),
+    # finite is already False everywhere in geom_cone; for PCAPPI (nearest),
+    # filled cone cells are fallback_above_pcappi instead of a hole.
+    hole_mask = geom_cone & ~finite
+    broken_bracket_mask = compute_broken_bracket_mask(
+        bracketed_raw_mask,
+        bracketed_mask,
+        fallback_mask,
+        hole_mask,
+    )
+    coverage_flag = build_coverage_flag(
+        height_slices,
+        target_height_km,
+        bracketed_mask,
+        fallback_mask,
+        hole_mask,
+        broken_bracket_mask,
+    )
+    fractions = coverage_fractions(
+        field,
+        fallback_mask,
+        bracketed_mask,
+        hole_mask,
+        broken_bracket_mask=broken_bracket_mask,
+    )
     product_name = "PCAPPI" if pseudo else "CAPPI"
     return {
         "field_name": slice_data_list[0]["field_name"],
@@ -52,39 +122,116 @@ def build_cappi(slice_data_list, grid_resolution_km, time_label, radar_site, tar
         "fallback_fraction": fractions["fallback_fraction"],
         "bracketed_fraction": fractions["bracketed_fraction"],
         "hole_fraction": fractions["hole_fraction"],
+        "broken_bracket_fraction": fractions["broken_bracket_fraction"],
         "fallback_mask": fallback_mask,
         "hole_mask": hole_mask,
+        "broken_bracket_mask": broken_bracket_mask,
+        "coverage_flag": coverage_flag,
+        "is_pseudo_cappi": bool(pseudo),
         "peak_dbz": float(np.nanmax(field[finite])) if np.any(finite) else np.nan,
         "metadata": slice_data_list[0]["metadata"],
     }
 
 
-def coverage_fractions(field, fallback_mask, bracketed_mask, hole_mask):
+def coverage_fractions(field, fallback_mask, bracketed_mask, hole_mask, broken_bracket_mask=None):
     """Shares for the product definition and manifest.
 
     Bracketed/fallback are shares of valid (finite) pixels -- those cells
-    carry a value. The hole share is measured over the WHOLE grid: hole
-    cells are missing by definition, so a finite-cell denominator would
-    always report 0% even when the cone of silence is plainly visible.
+    carry a value. The hole and broken-bracket shares are measured over the
+    WHOLE grid: those cells are missing by definition, so a finite-cell
+    denominator would always report 0%.
     """
     finite = np.isfinite(field)
     return {
         "fallback_fraction": float(np.mean(fallback_mask[finite])) if np.any(finite) else 0.0,
         "bracketed_fraction": float(np.mean(bracketed_mask[finite])) if np.any(finite) else 0.0,
         "hole_fraction": float(np.mean(hole_mask)),
+        "broken_bracket_fraction": (
+            float(np.mean(broken_bracket_mask)) if broken_bracket_mask is not None else 0.0
+        ),
     }
 
 
-def geometric_hole_mask(height_slices, sampled_slices, target_height_km):
+def geometric_hole_mask(
+    height_slices,
+    sampled_slices,
+    target_height_km,
+    *,
+    ground_range_km=None,
+    max_stop_range_km=None,
+):
     """Cells the volume cannot observe at the target height: the target is
-    above the highest beam (cone of silence near the radar). Restricted to
-    columns where at least one sweep actually returned a finite value, so
-    out-of-coverage cells are not mislabelled as a hole. Beam-centre
-    heights (4/3 Earth radius model); the true cone is marginally smaller
-    because a real beam has width."""
-    max_height = np.max(height_slices, axis=0)
+    above the highest beam (cone of silence near the radar).
+
+    When ``ground_range_km`` and ``max_stop_range_km`` are provided (always
+    true in ``build_cappi``), coverage is defined geometrically by
+    ``ground_range_km <= max_stop_range_km`` so the cone-of-silence disc
+    remains visible even in clear air or QC-masked columns ("no data must
+    never look like no rain"). Without range bounds, legacy callers fall
+    back to columns where at least one sweep returned a finite value.
+    Beam-centre heights use the 4/3 Earth radius model; the true cone is
+    marginally smaller because a real beam has width.
+    """
+    finite_h = np.isfinite(height_slices)
+    has_h = np.any(finite_h, axis=0)
+    max_height = np.max(np.where(finite_h, height_slices, -np.inf), axis=0)
+    above_highest = has_h & (target_height_km > max_height)
+    if ground_range_km is not None and max_stop_range_km is not None:
+        in_radar_range = np.asarray(ground_range_km, dtype=float) <= float(max_stop_range_km)
+        return above_highest & in_radar_range
     observed = np.any(np.isfinite(sampled_slices), axis=0)
-    return (target_height_km > max_height) & observed
+    return above_highest & observed
+
+
+def compute_broken_bracket_mask(
+    bracketed_raw_mask,
+    bracketed_mask,
+    fallback_mask,
+    hole_mask,
+):
+    """Identify cells left unbracketed because QC masked a bracketing sweep.
+
+    A cell is a QC-broken bracket iff the raw (pre-QC) volume brackets the
+    target height (``bracketed_raw_mask`` is True), the QC'd volume does not
+    (``~bracketed_mask``), and the cell is neither filled by fallback
+    (``~fallback_mask``) nor in the cone of silence (``~hole_mask``).
+    """
+    return (
+        np.asarray(bracketed_raw_mask, dtype=bool)
+        & ~np.asarray(bracketed_mask, dtype=bool)
+        & ~np.asarray(fallback_mask, dtype=bool)
+        & ~np.asarray(hole_mask, dtype=bool)
+    )
+
+
+def build_coverage_flag(
+    height_slices,
+    target_height_km,
+    bracketed_mask,
+    fallback_mask,
+    hole_mask,
+    broken_bracket_mask,
+):
+    """Encode CAPPI/PCAPPI cell provenance as a CF-compatible uint8 flag.
+
+    0 = bracketed
+    1 = fallback_below
+    2 = cone_of_silence
+    3 = qc_broken_bracket
+    4 = fallback_above_pcappi
+    255 = clear air or outside radar range (fill value)
+    """
+    finite_h = np.isfinite(height_slices)
+    has_h = np.any(finite_h, axis=0)
+    max_height = np.max(np.where(finite_h, height_slices, -np.inf), axis=0)
+    above_highest = has_h & (target_height_km > max_height)
+    flag = np.full(bracketed_mask.shape, COVERAGE_FLAG_NONE, dtype=np.uint8)
+    flag[bracketed_mask] = COVERAGE_FLAG_BRACKETED
+    flag[fallback_mask & ~above_highest] = COVERAGE_FLAG_FALLBACK_BELOW
+    flag[hole_mask] = COVERAGE_FLAG_CONE_OF_SILENCE
+    flag[broken_bracket_mask] = COVERAGE_FLAG_QC_BROKEN_BRACKET
+    flag[fallback_mask & above_highest] = COVERAGE_FLAG_FALLBACK_ABOVE_PCAPPI
+    return flag
 
 
 def sample_volume_on_cartesian_grid(slice_data_list, ground_range_km, azimuth_degrees, radar_alt_km):
