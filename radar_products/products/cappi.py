@@ -4,7 +4,27 @@ from radar_products.metadata import format_scan_time_for_panel
 from radar_products.processing import grid_azimuth_degrees, make_cartesian_grid, sample_slice_on_cartesian_grid
 
 
-def build_cappi(slice_data_list, grid_resolution_km, time_label, radar_site, target_height_km, pseudo=False):
+def build_cappi(slice_data_list, grid_resolution_km, time_label, radar_site, target_height_km, pseudo=False, fallback_mode=None):
+    """CAPPI at a fixed height above ground level.
+
+    Construction (per the field-aware plotting rules): for every grid cell
+    find the two elevations whose beam heights bracket the target and
+    interpolate between them in linear reflectivity for dBZ (circularly for
+    PhiDP, linearly otherwise). The polar QC mask is applied before the
+    Cartesian regrid, so a masked gate can never leak into the product.
+
+    Coverage zones:
+    - far range (target below the lowest beam): fall back to the lowest
+      available beam and mark the cell in ``fallback_mask`` -- the plotted
+      value is NOT at the promised height there.
+    - cone of silence (target above the highest beam): leave the cell
+      missing and mark it in ``hole_mask`` -- never fill it, so "no data"
+      can never look like "no rain".
+    ``pseudo=True`` builds a PCAPPI instead: nearest-beam fallback
+    everywhere (including the cone), as before.
+    """
+    if fallback_mode is None:
+        fallback_mode = "nearest" if pseudo else "below_only"
     source_range = max(float(item["stop_range_km"]) for item in slice_data_list)
     grid = make_cartesian_grid(source_range, grid_resolution_km)
     ground_range_km = np.hypot(grid["x_grid"], grid["y_grid"])
@@ -13,8 +33,9 @@ def build_cappi(slice_data_list, grid_resolution_km, time_label, radar_site, tar
     field, fallback_mask, bracketed_mask = vertical_interpolate_to_height(
         sampled_slices, height_slices, target_height_km,
         field_name=slice_data_list[0]["field_name"],
-        allow_nearest_fallback=pseudo, return_provenance=True,
+        fallback_mode=fallback_mode, return_provenance=True,
     )
+    hole_mask = geometric_hole_mask(height_slices, sampled_slices, target_height_km)
     finite = np.isfinite(field)
     product_name = "PCAPPI" if pseudo else "CAPPI"
     return {
@@ -29,10 +50,24 @@ def build_cappi(slice_data_list, grid_resolution_km, time_label, radar_site, tar
         "vertical_interpolation": "beam-center field-aware interpolation",
         "fallback_fraction": float(np.mean(fallback_mask[finite])) if np.any(finite) else 0.0,
         "bracketed_fraction": float(np.mean(bracketed_mask[finite])) if np.any(finite) else 0.0,
+        "hole_fraction": float(np.mean(hole_mask[finite])) if np.any(finite) else 0.0,
         "fallback_mask": fallback_mask,
+        "hole_mask": hole_mask,
         "peak_dbz": float(np.nanmax(field[finite])) if np.any(finite) else np.nan,
         "metadata": slice_data_list[0]["metadata"],
     }
+
+
+def geometric_hole_mask(height_slices, sampled_slices, target_height_km):
+    """Cells the volume cannot observe at the target height: the target is
+    above the highest beam (cone of silence near the radar). Restricted to
+    columns where at least one sweep actually returned a finite value, so
+    out-of-coverage cells are not mislabelled as a hole. Beam-centre
+    heights (4/3 Earth radius model); the true cone is marginally smaller
+    because a real beam has width."""
+    max_height = np.max(height_slices, axis=0)
+    observed = np.any(np.isfinite(sampled_slices), axis=0)
+    return (target_height_km > max_height) & observed
 
 
 def sample_volume_on_cartesian_grid(slice_data_list, ground_range_km, azimuth_degrees, radar_alt_km):
@@ -49,6 +84,8 @@ def sample_volume_on_cartesian_grid(slice_data_list, ground_range_km, azimuth_de
 def _interpolate_field_values(lower, upper, weight, field_name):
     key = str(field_name or "").strip().lower().replace(" ", "")
     if key in {"dbz", "dbzv", "dbuz", "dbuzv"}:
+        # Interpolate reflectivity in linear Z, then back to dBZ: a plain
+        # dBZ average would understate the strong end of the interval.
         return 10.0 * np.log10(10.0 ** (lower / 10.0) * (1.0 - weight) + 10.0 ** (upper / 10.0) * weight)
     if key == "phidp":
         delta = (upper - lower + 180.0) % 360.0 - 180.0
@@ -56,11 +93,26 @@ def _interpolate_field_values(lower, upper, weight, field_name):
     return lower * (1.0 - weight) + upper * weight
 
 
-def vertical_interpolate_to_height(sampled_slices, height_slices, target_height_km, field_name=None, allow_nearest_fallback=False, return_provenance=False):
+def vertical_interpolate_to_height(sampled_slices, height_slices, target_height_km, field_name=None, allow_nearest_fallback=False, fallback_mode=None, return_provenance=False):
+    """Interpolate a sampled volume to one constant height.
+
+    fallback_mode:
+    - "none": only bracketed cells get a value (strict CAPPI).
+    - "nearest": fill every unbracketed cell with the nearest beam
+      (PCAPPI, legacy behaviour).
+    - "below_only": fill only where the target is BELOW the lowest beam
+      (far range -- the lowest available beam is the honest fallback);
+      cells where the target is ABOVE the highest beam (cone of silence)
+      stay missing.
+    ``allow_nearest_fallback=True`` is the legacy spelling of "nearest".
+    """
+    if fallback_mode is None:
+        fallback_mode = "nearest" if allow_nearest_fallback else "none"
     shape = sampled_slices.shape[1:]
     lower_values = np.full(shape, np.nan); upper_values = np.full(shape, np.nan)
     lower_heights = np.full(shape, np.nan); upper_heights = np.full(shape, np.nan)
     nearest_values = np.full(shape, np.nan); nearest_distance = np.full(shape, np.inf)
+    min_height = np.full(shape, np.inf); max_height = np.full(shape, -np.inf)
     for sampled, heights in zip(sampled_slices, height_slices):
         valid = np.isfinite(sampled) & np.isfinite(heights)
         below = valid & (heights <= target_height_km); above = valid & (heights >= target_height_km)
@@ -70,6 +122,9 @@ def vertical_interpolate_to_height(sampled_slices, height_slices, target_height_
         lower_values[update_lower] = sampled[update_lower]; lower_heights[update_lower] = heights[update_lower]
         upper_values[update_upper] = sampled[update_upper]; upper_heights[update_upper] = heights[update_upper]
         nearest_values[update_nearest] = sampled[update_nearest]; nearest_distance[update_nearest] = distance[update_nearest]
+        finite_heights = np.isfinite(heights)
+        min_height = np.minimum(min_height, np.where(finite_heights, heights, np.inf))
+        max_height = np.maximum(max_height, np.where(finite_heights, heights, -np.inf))
     interpolated = np.full(shape, np.nan)
     bracketed = np.isfinite(lower_values) & np.isfinite(upper_values)
     same_height = bracketed & np.isclose(lower_heights, upper_heights)
@@ -78,8 +133,13 @@ def vertical_interpolate_to_height(sampled_slices, height_slices, target_height_
     weight = (target_height_km - lower_heights[between]) / (upper_heights[between] - lower_heights[between])
     interpolated[between] = _interpolate_field_values(lower_values[between], upper_values[between], weight, field_name)
     fallback_mask = np.zeros(shape, dtype=bool)
-    if allow_nearest_fallback:
+    if fallback_mode in ("nearest", "below_only"):
         missing = ~np.isfinite(interpolated) & np.isfinite(nearest_values)
+        if fallback_mode == "below_only":
+            # Far range only: the target sits below the lowest beam, so the
+            # nearest value genuinely is the lowest available beam. Never
+            # fill the cone of silence (target above the highest beam).
+            missing = missing & (target_height_km < min_height)
         interpolated[missing] = nearest_values[missing]; fallback_mask[missing] = True
     if return_provenance:
         return interpolated, fallback_mask, bracketed

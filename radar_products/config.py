@@ -8,7 +8,12 @@ OUTPUT_DIR = Path("output")
 MPLCONFIG_DIR = OUTPUT_DIR / ".matplotlib-cache"
 PRODUCT_TYPE = "cmax"
 PPI_ELEVATION_DEG = 0.5
-CAPPI_HEIGHT_KM = 2.0
+# CAPPI 1.5 km AGL: the standard surface-rain level (ECCC/BMKG practice).
+# At 1.5 km the 0.5 deg beam is still below the target out to ~103 km ground
+# range, so the far-range fallback zone is (nearly) empty on the +/-80x+/-60
+# km display grid; the only geometric gap is the cone-of-silence disc near
+# the radar. PCAPPI keeps its own height (2.0 km).
+CAPPI_HEIGHT_KM = 1.5
 PCAPPI_HEIGHT_KM = 2.0
 SRI_ELEVATION_DEG = 0.5
 SRI_ZR_A = 200.0

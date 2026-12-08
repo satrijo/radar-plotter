@@ -290,6 +290,11 @@ def plot_product(product_data, output_file):
         zorder=RADAR_IMAGE_ZORDER,
         interpolation=RADAR_OVERLAY_INTERPOLATION,
     )
+    # CAPPI/PCAPPI coverage zones, drawn above the radar image: a missing
+    # data zone must never look like clear air. Grey hatch = no-data hole
+    # (cone of silence); blue hatch = fallback (lowest/nearest beam, not
+    # at the promised height). See radar_products/products/cappi.py.
+    add_cappi_coverage_overlay(ax, product_data, radar_lon, radar_lat, map_crs)
 
     elevations = product_data["elevations"]
     min_height, max_height = product_data.get("height_range_km", (np.nan, np.nan))
@@ -390,6 +395,52 @@ def radar_km_to_mercator_extent(radar_lon, radar_lat, extent_km):
         xs.append(x)
         ys.append(y)
     return (min(xs), max(xs), min(ys), max(ys))
+
+
+def _coverage_hatch_texture(hole_mask, fallback_mask):
+    """RGBA texture for CAPPI/PCAPPI coverage zones, in grid coordinates.
+
+    Grey diagonal stripes on no-data hole cells (cone of silence), blue
+    opposite-diagonal stripes on fallback cells; transparent elsewhere.
+    Stripe period 7 cells (~0.35 km at 0.05 km resolution) stays visible
+    at the 3900 px output width without hiding the basemap underneath.
+    """
+    rows = np.arange(hole_mask.shape[0])[:, None]
+    cols = np.arange(hole_mask.shape[1])[None, :]
+    rgba = np.zeros((*hole_mask.shape, 4), dtype=float)
+    hole_stripe = ((rows + cols) % 7) < 2
+    fallback_stripe = ((rows - cols) % 7) < 2
+    hole = hole_mask & hole_stripe
+    rgba[hole] = (0.25, 0.25, 0.25, 0.85)
+    fallback = fallback_mask & fallback_stripe & ~hole_mask
+    rgba[fallback] = (0.10, 0.35, 0.75, 0.75)
+    return rgba
+
+
+def add_cappi_coverage_overlay(ax, product_data, radar_lon, radar_lat, map_crs):
+    """Draw CAPPI/PCAPPI coverage zones over the radar image.
+
+    No-op for products without coverage masks (e.g. CMAX, PPI). The masks
+    are in the same grid orientation and extent as the radar field, so the
+    overlay reuses its extent/transform with origin="lower".
+    """
+    hole_mask = product_data.get("hole_mask")
+    fallback_mask = product_data.get("fallback_mask")
+    if hole_mask is None and fallback_mask is None:
+        return
+    shape = np.shape(product_data["field"])
+    hole = np.zeros(shape, dtype=bool) if hole_mask is None else np.asarray(hole_mask, dtype=bool)
+    fallback = np.zeros(shape, dtype=bool) if fallback_mask is None else np.asarray(fallback_mask, dtype=bool)
+    if not hole.any() and not fallback.any():
+        return
+    ax.imshow(
+        _coverage_hatch_texture(hole, fallback),
+        origin="lower",
+        extent=radar_km_to_mercator_extent(radar_lon, radar_lat, product_data["extent"]),
+        transform=map_crs,
+        zorder=RADAR_IMAGE_ZORDER + 1,
+        interpolation="nearest",
+    )
 
 
 def make_product_colormap(product_data):

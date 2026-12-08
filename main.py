@@ -133,6 +133,7 @@ def run_once(data_file, output_root, product_type):
         "vertical_interpolation": product_data.get("vertical_interpolation"),
         "fallback_fraction": product_data.get("fallback_fraction"),
         "bracketed_fraction": product_data.get("bracketed_fraction"),
+        "hole_fraction": product_data.get("hole_fraction"),
         "display_extent_km": {"x": 2 * CMAX_RANGE_X_KM, "y": 2 * CMAX_RANGE_Y_KM},
         "quality_control": qc_report,
         "outputs": generated,

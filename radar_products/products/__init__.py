@@ -38,7 +38,19 @@ def finalize_product(product_data, product_type):
     elif product_type == "ppi":
         product_data["product_definition"] = "plan position indicator at nearest configured elevation"
     elif product_type == "cappi":
-        product_data["product_definition"] = "constant-altitude plan position indicator with vertical interpolation"
+        bracketed = product_data.get("bracketed_fraction", 0.0)
+        fallback = product_data.get("fallback_fraction", 0.0)
+        hole = product_data.get("hole_fraction", 0.0)
+        height_range = product_data.get("height_range_km", (float("nan"), float("nan")))
+        height = height_range[0]
+        product_data["product_definition"] = (
+            "constant-altitude plan position indicator with vertical "
+            "interpolation (linear-Z for dBZ); "
+            f"bracketed {bracketed:.1%}, fallback {fallback:.1%}, "
+            f"no-data hole {hole:.1%} of valid pixels -- "
+            "hatched grey = no data (cone of silence), "
+            f"hatched blue = fallback (lowest beam, not at {height:g} km)"
+        )
     elif product_type == "pcappi":
         fallback = product_data.get("fallback_fraction", 0.0)
         product_data["product_definition"] = f"pseudo-CAPPI using nearest available beam; fallback {fallback:.1%} of valid pixels"
