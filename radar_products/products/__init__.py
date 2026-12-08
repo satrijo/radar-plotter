@@ -46,8 +46,8 @@ def finalize_product(product_data, product_type):
         product_data["product_definition"] = (
             "constant-altitude plan position indicator with vertical "
             "interpolation (linear-Z for dBZ); "
-            f"bracketed {bracketed:.1%}, fallback {fallback:.1%}, "
-            f"no-data hole {hole:.1%} of valid pixels -- "
+            f"bracketed {bracketed:.1%}, fallback {fallback:.1%} "
+            f"of valid pixels; no-data hole {hole:.1%} of grid -- "
             "hatched grey = no data (cone of silence), "
             f"hatched blue = fallback (lowest beam, not at {height:g} km)"
         )

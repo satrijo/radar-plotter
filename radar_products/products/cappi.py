@@ -37,6 +37,7 @@ def build_cappi(slice_data_list, grid_resolution_km, time_label, radar_site, tar
     )
     hole_mask = geometric_hole_mask(height_slices, sampled_slices, target_height_km)
     finite = np.isfinite(field)
+    fractions = coverage_fractions(field, fallback_mask, bracketed_mask, hole_mask)
     product_name = "PCAPPI" if pseudo else "CAPPI"
     return {
         "field_name": slice_data_list[0]["field_name"],
@@ -48,13 +49,29 @@ def build_cappi(slice_data_list, grid_resolution_km, time_label, radar_site, tar
         "time_label": time_label, "scan_time_label": format_scan_time_for_panel(time_label),
         "radar_site": radar_site, "height_range_km": (target_height_km, target_height_km),
         "vertical_interpolation": "beam-center field-aware interpolation",
-        "fallback_fraction": float(np.mean(fallback_mask[finite])) if np.any(finite) else 0.0,
-        "bracketed_fraction": float(np.mean(bracketed_mask[finite])) if np.any(finite) else 0.0,
-        "hole_fraction": float(np.mean(hole_mask[finite])) if np.any(finite) else 0.0,
+        "fallback_fraction": fractions["fallback_fraction"],
+        "bracketed_fraction": fractions["bracketed_fraction"],
+        "hole_fraction": fractions["hole_fraction"],
         "fallback_mask": fallback_mask,
         "hole_mask": hole_mask,
         "peak_dbz": float(np.nanmax(field[finite])) if np.any(finite) else np.nan,
         "metadata": slice_data_list[0]["metadata"],
+    }
+
+
+def coverage_fractions(field, fallback_mask, bracketed_mask, hole_mask):
+    """Shares for the product definition and manifest.
+
+    Bracketed/fallback are shares of valid (finite) pixels -- those cells
+    carry a value. The hole share is measured over the WHOLE grid: hole
+    cells are missing by definition, so a finite-cell denominator would
+    always report 0% even when the cone of silence is plainly visible.
+    """
+    finite = np.isfinite(field)
+    return {
+        "fallback_fraction": float(np.mean(fallback_mask[finite])) if np.any(finite) else 0.0,
+        "bracketed_fraction": float(np.mean(bracketed_mask[finite])) if np.any(finite) else 0.0,
+        "hole_fraction": float(np.mean(hole_mask)),
     }
 
 

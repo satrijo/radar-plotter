@@ -2,6 +2,7 @@ import numpy as np
 
 from radar_products.config import CAPPI_HEIGHT_KM
 from radar_products.products.cappi import (
+    coverage_fractions,
     geometric_hole_mask,
     vertical_interpolate_to_height,
 )
@@ -80,3 +81,16 @@ def test_geometric_hole_mask_marks_cone_only_where_observed():
     assert not geometric_hole_mask(heights, observed, 0.75)[0, 0]
     unobserved = np.array([[[np.nan]], [[np.nan]]])
     assert not geometric_hole_mask(heights, unobserved, 1.5)[0, 0]
+
+
+def test_hole_fraction_uses_whole_grid_denominator():
+    # Regression: hole cells are missing by definition, so measuring the
+    # hole share over finite cells would always report 0%.
+    field = np.array([[10.0, np.nan], [np.nan, np.nan]])
+    fallback = np.zeros((2, 2), dtype=bool)
+    bracketed = np.array([[True, False], [False, False]])
+    hole = np.array([[False, True], [True, True]])
+    fractions = coverage_fractions(field, fallback, bracketed, hole)
+    assert fractions["hole_fraction"] == 0.75
+    assert fractions["bracketed_fraction"] == 1.0
+    assert fractions["fallback_fraction"] == 0.0
