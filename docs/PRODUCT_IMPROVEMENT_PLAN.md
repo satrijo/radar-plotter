@@ -5,6 +5,12 @@
 - **Radar:** Cilacap S-band 2860 MHz, Leonardo Rainbow, 11 elevations 0.5–20.5°, `surveillance_250km`, dual-PRF 800/600 Hz.
 - **Baseline at plan time:** HEAD `5d8bfce` (CAPPI 1.5 km + Dec 2026 QC fallback), 57 tests passing. CMAX vs vendor `.cmax`: CSI 0.841, correlation 0.960.
 
+## Corrections from P0.1 (8 Dec 2026, commit `16120d8`, pushed)
+
+- **MDQI and ET exist** as separate per-field `.vol` files (`*MDQI.vol` 0–1, 100% valid; `*ET.vol` 0–0.0001, 21–40% valid — NOT echo-top height in km). The "absent" claim below was only true for the `datatypes` list of `*dBZ.vol.nc4`; the per-field `.vol` files were never checked. Their disposition (no QC gate) is unchanged; only the reason changed.
+- **CCOR confirmed:** Clutter Correction, 0–80 dB = +(dBuZ − dBZ) (r = +0.993/+0.997; `gdrx_tripccorthres = 20` is real in the host `.vol` header; positive sign, not negative). dBuZ is unfiltered pre-GIP reflectivity.
+- **P0.2 status (8 Dec 2026 ~23:30 WIB): FAILED verification, STOPPED, not committed/pushed.** See §4 P0.2 note and §6 Q2. P0.3/P0.4 have not started.
+
 ## Current state (8 Dec 2026)
 
 Products: `cmax`, per-elevation `ppi`, `cappi` 1.5 km (with `pcappi`), `sri` (single-tilt 0.5° Marshall–Palmer `Z = 200 R^1.6`).
@@ -13,7 +19,7 @@ QC chain (polar, per gate): SQI noise gate (0.25), RhoHV clutter gate (0.80), se
 
 Reference scans (all 2026): `202612070740` (hail core 66.82 dBZ), `202612080740` (62.79 dBZ), `202612080750` (77.12 dBZ aircraft artifact), `202612081050` + `202612081100` (sea-AP ducting, CMAX panel 57.60 dBZ, QC discarding ~42%), optional `202612081420` (55.00 dBZ, ducting weakening).
 
-Verified field inventory in the volume files (`dBZ.vol.nc4`, full 706-line attribute dump of the 14:20 UTC scan): present — CCOR, dBZ, dBuZ, dBZv, KDP, uPhiDP, PhiDP, RhoHV, SQI, V, Vv, W, ZDR. **Absent — MDQI, ET** (not in `pargroup.datatypes`, not in any attribute). No refraction constant is stored in the file headers; the 4/3 Earth-radius model is a plotter-side standard (WMO/vendor), not a file value.
+Verified field inventory (corrected 8 Dec 2026 in P0.1, commit `16120d8`): every field has its own per-field `.vol` file. Only `dBZ` also has a `.vol.nc4` copy, whose `datatypes` list contains CCOR, dBZ, dBuZ, dBZv, KDP, uPhiDP, PhiDP, RhoHV, SQI, V, Vv, W, ZDR. **MDQI and ET exist as separate files** (`*MDQI.vol`, 0–1, 100% valid; `*ET.vol`, 0–0.0001, 21–40% valid — NOT echo-top height in km). The earlier "absent" claim was only true for the `datatypes` list of `*dBZ.vol.nc4`; the per-field `.vol` files were never checked. No refraction constant is stored in the file headers; the 4/3 Earth-radius model is a plotter-side standard (WMO/vendor), not a file value.
 
 ## 1. Output-quality gaps found by the audit
 
@@ -32,12 +38,12 @@ Verified field inventory in the volume files (`dBZ.vol.nc4`, full 706-line attri
 
 The top-level conclusion stands — the unused volume fields belong in fuzzy-logic HCA / QPE / new products / diagnostics, **not** as extra hard QC gates. Four premises were corrected by the audit:
 
-1. **CCOR does NOT duplicate RhoHV (probable semantic bug).** In Leonardo Rainbow 5 / GDRX and Sigmet RVP8, CCOR is **Clutter Correction** (clutter-to-signal attenuation applied by the Doppler clutter filter, typically negative dB ≈ `dBZ − dBuZ`), not copolar H/V correlation. The codebase's 0–1 "Correlation coefficient" label comes from `field_specs.py:56` / `cmax.py:12` / `RADAR_FIELD_SEMANTICS.md:13`. Verify against the raw `CCOR.vol.nc4` header (min/max/units) and gate-by-gate scatter vs RhoHV and `dBZ − dBuZ` on 7 Dec 07:40 and 8 Dec 10:50 before relabelling; then use CCOR as a clutter-filter diagnostic and fuzzy-logic feature.
+1. **CCOR does NOT duplicate RhoHV (probable semantic bug).** In Leonardo Rainbow 5 / GDRX and Sigmet RVP8, CCOR is **Clutter Correction** (clutter-to-signal attenuation applied by the Doppler clutter filter, 0–80 dB = +(dBuZ − dBZ), **confirmed in P0.1** with r = +0.993/+0.997 and `gdrx_tripccorthres = 20` real in the host `.vol` header; positive sign, not negative), not copolar H/V correlation. The codebase's 0–1 "Correlation coefficient" label comes from `field_specs.py:56` / `cmax.py:12` / `RADAR_FIELD_SEMANTICS.md:13` and was relabelled in P0.1. Use CCOR as a clutter-filter diagnostic and fuzzy-logic feature.
 2. **PhiDP / uPhiDP carry local information via spatial texture SD(PhiDP) / SD(uPhiDP).** Raw PhiDP is path-integrated, but local radial standard deviation over a 5–9 gate window is a per-gate discriminator (rain: smooth, SD ~2–5°; clutter/AP/sea clutter: erratic jumps, SD > 10–25°) and a core NEXRAD CMD/HCA and OPERA feature. Unfiltered uPhiDP is often *better* than vendor-smoothed PhiDP for texture because smoothing damps clutter jitter. Promote SD(uPhiDP) to a top fuzzy-logic feature, especially for ducting sea-AP where RhoHV rises to 0.80–0.86. Keep path-integrated PhiDP for `R(A)` QPE.
 3. **`ΔZ = dBuZ − dBZ` is not a repeat of the onboard filter.** The difference exposes where and how hard the onboard GIP clutter filter intervened. Large clutter suppression is a strong indicator of residual clutter leakage (gates where GIP removed 15–30 dB yet ≥ 30 dBZ still leaks) and of GIP over-suppression of genuine zero-isodop rain. Clear-air `dBuZ` also builds a cleaner static clutter map than GIP-filtered `dBZ`. Correct the label: dBuZ is **unfiltered**, not "unattenuated".
 4. **V loader vs hard velocity gate.** The loader (`source.py`, `netcdf_reader.py`, `rainbow_reader.py`) is field-agnostic and already reads V (and Vv, W, …). Only the QC companion list (`qc.py:145`, `COMPANION_FIELDS = ("SQI", "RhoHV", "ZDR")`) and `_FIELD_TOKENS` drop V. The hard `|V| < 2 m/s` gate stays rejected, now with stronger evidence: on 7 Dec 07:40, 90.1% (6,922 / 7,684) of kept suspects already have `V = NaN`, and of the 9.9% finite values only 23.2% have `|V| < 2 m/s` (median |V| = 3.05 m/s) — a hard gate would miss ~97.7% of suspects while notching genuine zero-isodop rain. Keep V for wind products (P2.1) and as a weak fuzzy-logic / diagnostic feature.
 
-Confirmed as stated: KDP belongs in QPE/HCA/products, not hard gates; MDQI and ET are absent from the volume files and cannot be QC inputs (ET must be built as a derived output product, P1.1).
+Corrected in P0.1: KDP belongs in QPE/HCA/products, not hard gates. MDQI and ET **exist** as separate `.vol` files but still cannot be QC inputs (MDQI: undocumented vendor black-box composite; `ET.vol` is not echo-top height in km). ET as a product must still be derived (P1.1), but P1.1 must first check the vendor `.et` product naming before reusing the `"et"` key.
 
 ## 3. Per-field disposition
 
@@ -50,8 +56,8 @@ Confirmed as stated: KDP belongs in QPE/HCA/products, not hard gates; MDQI and E
 | KDP | Yes | New product (dual-pol PPI / synthetic QPE `R(KDP)`) + fuzzy feature | Vendor KDP noise floor, radial smoothing length, sign convention in heavy tropical rain vs clutter/hail |
 | PhiDP | Yes | New product (dual-pol PPI / `R(A)` QPE) + fuzzy feature (`SD(PhiDP)`) + monitoring | Whether vendor PhiDP is pre-smoothed, system phase offset `Φ_sys`, wrap range (0–360° vs −180..180°) |
 | uPhiDP | Yes | Fuzzy feature (`SD(uPhiDP)`) + monitoring | Header check + `SD(uPhiDP)` vs `SD(PhiDP)` on sea-AP sector (8 Dec 10:50) vs marine rain; fix "Unwrapped" label if confirmed unfiltered |
-| MDQI | **No** | None | Remove dead tokens from `qc.py:152` / `cmax.py:12`; never reference unless Rainbow 5 starts exporting it *and* the manual defines its exact formula |
-| ET | **No** | New product (derived output only; NEVER a QC input) | Check whether the vendor exports a separate `.et` product file for cross-validation (like `.cmax`) |
+| MDQI | **Yes — separate `.vol` file (0–1, 100% valid)** | None (QC gate) | Exists as `*MDQI.vol` but is an undocumented vendor black-box composite; the old "absent" claim was wrong. Do not use as a QC gate; header/values must be understood before any diagnostic use. P0.1 removed the dead tokens from `qc.py:152` / `cmax.py:12` |
+| ET | **Yes — separate `.vol` file (0–0.0001, 21–40% valid)** | New product (derived output only; NEVER a QC input) | `*ET.vol` exists but is NOT echo-top height in km — do not mistake it for the product. P1.1 must check the vendor `.et` product naming before using the `"et"` key for derived Echo Tops |
 | dBuZ | Yes | Monitoring + fuzzy feature (`ΔZ = dBuZ − dBZ`) + clutter-map builder | Confirm via header & terrain-streak diff (264–275°) that dBuZ is unfiltered pre-GIP reflectivity; fix label `field_specs.py:50`. Never a dBZ substitute |
 | dBZv | Yes | Monitoring (calibration cross-check; fallback only) | Verify `dBZ − dBZv == ZDR` within quantization tolerance on all 11 sweeps, 7 Dec 07:40 |
 | dBuZv | Yes | Monitoring (pre-filter H/V clutter check) | Same header / `dBuZ − dBuZv` checks as dBuZ/dBZv; fix label `field_specs.py:51` |
@@ -89,7 +95,7 @@ Confirmed as stated: KDP belongs in QPE/HCA/products, not hard gates; MDQI and E
 
 ## 5. Do-not list
 
-1. Do NOT create an `MDQI` or `ET` QC gate (MDQI absent and an undocumented vendor black box; ET is a derived per-column output, not a per-gate measurement).
+1. Do NOT create an `MDQI` or `ET` QC gate (MDQI exists as `.vol` but is an undocumented vendor black box; `ET.vol` is not echo-top height — ET remains a derived per-column output, not a per-gate measurement).
 2. Do NOT use `dBuZ` (or `dBuZv`) as a substitute for `dBZ` (unfiltered pre-GIP reflectivity; diagnostic `ΔZ`, fuzzy clutter feature, and clutter-map construction only).
 3. Do NOT wire a hard `|V| < 2 m/s` (or any hard velocity) QC gate (90.1% of kept suspects already have `V = NaN` after GIP; a hard gate notches genuine zero-isodop precipitation).
 4. Do NOT treat `CCOR` as a 0–1 duplicate of `RhoHV` without first inspecting its raw file header and gate scatter. Fix `field_specs.py:56` and `cmax.py:12` only after verification.
@@ -103,7 +109,7 @@ Confirmed as stated: KDP belongs in QPE/HCA/products, not hard gates; MDQI and E
 
 ## 6. Open questions (owner decision or missing data)
 
-1. **Field-header verification dump (needed before P0.1):** run a 20-line read-only inspection on the WSL host for CCOR, dBuZ, dBuZv, uPhiDP, PhiDP, KDP, V, Vv, W on `202612070740` and `202612081050` UTC to confirm exact `@min/@max/units`, CCOR correlation vs `dBZ − dBuZ` vs RhoHV, and `dBZ − dBZv == ZDR`.
+1. **Field-header verification dump — RESOLVED in P0.1 (commit `16120d8`).** The read-only inspection on the WSL host confirmed: CCOR = +(dBuZ − dBZ), Clutter Correction 0–80 dB (r = +0.993/+0.997); dBuZ = unfiltered pre-GIP; MDQI and ET exist as separate `.vol` files; `gdrx_tripccorthres = 20` is real in the host header.
 2. **Overnight ducting lifecycle (needed before P0.3):** when did the evening sea-AP ducting (`sector_ap_median_sqi_05deg < 0.45`, still ON at 14:20 UTC / 21:20 WIB) die overnight? A full 24–72 h `timeline.json` run gives clean clear-air vs ducting scan pools for `freq_static` and `freq_duct`.
 3. **DEM & gauge data access (needed for P0.3 & P1.3):** are DEMNAS/SRTM 30 m tiles for the Cilacap 250 km domain and BMKG Cilacap/surrounding AWS/ARG rain-gauge time series available on the host for DEM beam-blockage modelling and QPE calibration/validation?
 4. **Default operational product choice (needed for P0.2):** should `CAPPI 1.5 km` become the primary surface-rain product (with `CMAX` explicitly labelled storm/column-max alongside it), or should `CMAX` remain the default single output with the new "column maximum — not surface rain" warning?
