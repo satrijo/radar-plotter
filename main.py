@@ -61,7 +61,9 @@ def apply_quality_control_to_radar_data(radar_data, data_file):
     if not slices or not is_reflectivity_field(slices[0].get("field_name")):
         return {"status": "not_applicable", "mask_applied": False,
                 "clutter_metadata": clutter_metadata}
-    radar_data["slice_data_list"], report = apply_quality_control(slices, data_file)
+    radar_data["slice_data_list"], report = apply_quality_control(
+        slices, data_file,
+        radar_alt_km=radar_data["radar_site"].get("alt_km", 0.0))
     report["mask_applied"] = report["status"] == "applied"
     report["clutter_metadata"] = clutter_metadata
     if report["status"] == "unavailable":

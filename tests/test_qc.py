@@ -143,3 +143,184 @@ def test_removed_fraction_reported():
     assert qc.DEFAULT_THRESHOLDS["despeckle"] is True
     for key in ("noise_sqi_min", "clutter_rhohv_max", "bio_zdr_min"):
         assert key in qc.DEFAULT_THRESHOLDS
+
+
+def _slice_with_geometry(field, elevation=0.5, azimuth_start=0.0, range_bin_km=0.1):
+    """Like _slice, but with explicit azimuth centres and range bins."""
+    n_az, n_rng = field.shape
+    return {
+        "elevation": elevation,
+        "field_name": "dBZ",
+        "field": np.ma.masked_invalid(field),
+        "azimuth_centers": azimuth_start + np.arange(n_az, dtype=float),
+        "azimuth_edges": azimuth_start + np.arange(n_az + 1, dtype=float),
+        "range_edges_km": np.arange(n_rng + 1, dtype=float) * range_bin_km,
+        "stop_range_km": n_rng * range_bin_km,
+    }
+
+
+def _fake_companions_for(sweeps):
+    """Build a fake load_companion_slices from {elevation: (sqi, rho, zdr)}."""
+    def fake(path):
+        out = {"SQI": [], "RhoHV": [], "ZDR": []}
+        for elev, (sqi, rho, zdr) in sweeps.items():
+            out["SQI"].append({"elevation": elev, "field": np.ma.masked_invalid(sqi)})
+            out["RhoHV"].append({"elevation": elev, "field": np.ma.masked_invalid(rho)})
+            out["ZDR"].append({"elevation": elev, "field": np.ma.masked_invalid(zdr)})
+        return out
+    return fake
+
+
+def test_near_radar_ring_extends_severe_tier(monkeypatch, tmp_path):
+    """RhoHV < 0.60 gates inside the 0-10 km / <2 km cylinder are removed
+    even above 2.5 deg; outside the cylinder they survive."""
+    shape = (360, 150)  # 0.1 km bins -> 0-15 km slant range
+    dbz = np.full(shape, 15.0)
+    rho = np.ones(shape)
+    sqi = np.ones(shape)
+    zdr = np.zeros(shape)
+    # In-ring gates at 6.2 deg: range 5 km (col 50) and 9.5 km (col 95).
+    rho[100, 50] = 0.50
+    dbz[100, 50] = 40.0
+    rho[200, 95] = 0.50
+    dbz[200, 95] = 40.0
+    # Outside the ring: range 12 km (col 120) at 6.2 deg.
+    rho[100, 120] = 0.50
+    dbz[100, 120] = 40.0
+
+    monkeypatch.setattr(qc, "load_companion_slices",
+                        _fake_companions_for({6.2: (sqi, rho, zdr),
+                                              20.5: (sqi, rho, zdr)}))
+    monkeypatch.setattr(qc, "companion_paths", lambda path: {})
+
+    slices = [
+        _slice_with_geometry(dbz, elevation=6.2),
+        _slice_with_geometry(dbz, elevation=20.5),
+    ]
+    out, report = qc.apply_quality_control(slices, tmp_path / "x.vol.nc4")
+
+    counts_62 = report["sweeps"][0]
+    assert counts_62["removed_near_radar_severe"] == 2
+    assert np.ma.is_masked(out[0]["field"][100, 50])
+    assert np.ma.is_masked(out[0]["field"][200, 95])
+    assert not np.ma.is_masked(out[0]["field"][100, 120])
+    # At 20.5 deg the 2 km height cap only reaches ~5.7 km slant range,
+    # so the 5 km gate is in the ring but the 9-9.5 km gates are not.
+    counts_205 = report["sweeps"][1]
+    assert counts_205["removed_near_radar_severe"] == 1
+    assert np.ma.is_masked(out[1]["field"][100, 50])
+    assert not np.ma.is_masked(out[1]["field"][200, 95])
+    assert not np.ma.is_masked(out[1]["field"][100, 120])
+
+
+def test_aircraft_like_gate_survives_fallback(monkeypatch, tmp_path):
+    """Regression: the 8 Dec 2026 07:50 UTC 77 dBZ aircraft gate (6.2 deg,
+    2.45 km, RhoHV 0.94) must survive -- high RhoHV, outside the sector."""
+    shape = (360, 150)
+    dbz = np.full(shape, 15.0)
+    rho = np.ones(shape)
+    sqi = np.ones(shape)
+    zdr = np.zeros(shape)
+    # Aircraft gate: slant range 2.45 km (col 24 at 0.1 km/bin), az 212 deg.
+    dbz[212, 24] = 78.0
+    rho[212, 24] = 0.94
+    zdr[212, 24] = 4.78
+    sqi[212, 24] = 0.972
+
+    monkeypatch.setattr(qc, "load_companion_slices",
+                        _fake_companions_for({6.2: (sqi, rho, zdr)}))
+    monkeypatch.setattr(qc, "companion_paths", lambda path: {})
+
+    slices = [_slice_with_geometry(dbz, elevation=6.2)]
+    out, report = qc.apply_quality_control(slices, tmp_path / "x.vol.nc4")
+
+    assert not np.ma.is_masked(out[0]["field"][212, 24])
+    assert out[0]["field"][212, 24] == 78.0
+    assert report["sweeps"][0]["removed_near_radar_severe"] == 0
+    assert report["sweeps"][0]["removed_sector_ap"] == 0
+
+
+def _sector_ap_volume(monkeypatch, trigger_on):
+    """Volume with 0.5/1.3/3.3 deg sweeps for the sector-AP tests.
+
+    Azimuth 60..180 deg (121 rows); range 0-10 km (0.1 km bins).
+    With trigger_on the 0.5 deg in-sector median SQI is 0.20, else 0.60.
+    """
+    n_az, n_rng = 121, 100
+    zdr = np.zeros((n_az, n_rng))
+    sqi_05 = np.full((n_az, n_rng), 0.90)
+    sqi_05[15:101, :] = 0.20 if trigger_on else 0.60
+    rho_05 = np.full((n_az, n_rng), 0.98)
+    dbz_05 = np.full((n_az, n_rng), 15.0)
+    # 1.3 deg: AP-like gates (SQI 0.35, RhoHV 0.85) across the sector...
+    sqi_13 = np.full((n_az, n_rng), 0.90)
+    rho_13 = np.full((n_az, n_rng), 0.98)
+    sqi_13[15:101, :] = 0.35
+    rho_13[15:101, :] = 0.85
+    dbz_13 = np.full((n_az, n_rng), 15.0)
+    # ...except a rain-like block inside the sector (high SQI/RhoHV).
+    sqi_13[40:45, 40:45] = 0.90
+    rho_13[40:45, 40:45] = 0.98
+    # ...and the same AP-like values outside the sector (az 60-70 deg).
+    sqi_13[0:10, :] = 0.35
+    rho_13[0:10, :] = 0.85
+    # 3.3 deg aloft: clean (high SQI/RhoHV), dBZ 5 so the veto never fires.
+    sqi_33 = np.full((n_az, n_rng), 0.90)
+    rho_33 = np.full((n_az, n_rng), 0.98)
+    dbz_33 = np.full((n_az, n_rng), 5.0)
+
+    monkeypatch.setattr(qc, "load_companion_slices", _fake_companions_for({
+        0.5: (sqi_05, rho_05, zdr),
+        1.3: (sqi_13, rho_13, zdr),
+        3.3: (sqi_33, rho_33, zdr),
+    }))
+    monkeypatch.setattr(qc, "companion_paths", lambda path: {})
+
+    return [
+        _slice_with_geometry(dbz_05, elevation=0.5, azimuth_start=60.0),
+        _slice_with_geometry(dbz_13, elevation=1.3, azimuth_start=60.0),
+        _slice_with_geometry(dbz_33, elevation=3.3, azimuth_start=60.0),
+    ]
+
+
+def test_sector_ap_rule_fires_when_triggered(monkeypatch, tmp_path):
+    """With the ducting trigger on, AP-like gates in the sector are
+    removed, but rain-like gates and out-of-sector gates survive."""
+    slices = _sector_ap_volume(monkeypatch, trigger_on=True)
+    out, report = qc.apply_quality_control(slices, tmp_path / "x.vol.nc4")
+
+    assert report["sector_ap_triggered"] is True
+    assert report["sector_ap_median_sqi_05deg"] == pytest.approx(0.20)
+    counts_13 = report["sweeps"][1]
+    # Sector rows 15..100 minus the 5x5 rain-like block = 86*100 - 25.
+    assert counts_13["removed_sector_ap"] == 86 * 100 - 25
+    assert np.ma.is_masked(out[1]["field"][20, 50])
+    assert not np.ma.is_masked(out[1]["field"][42, 42])  # rain-like block
+    assert not np.ma.is_masked(out[1]["field"][5, 50])   # outside sector
+
+
+def test_sector_ap_rule_dormant_without_trigger(monkeypatch, tmp_path):
+    """With the trigger off, the same AP-like gates must survive."""
+    slices = _sector_ap_volume(monkeypatch, trigger_on=False)
+    out, report = qc.apply_quality_control(slices, tmp_path / "x.vol.nc4")
+
+    assert report["sector_ap_triggered"] is False
+    assert report["sector_ap_median_sqi_05deg"] == pytest.approx(0.60)
+    assert report["sweeps"][1]["removed_sector_ap"] == 0
+    assert not np.ma.is_masked(out[1]["field"][20, 50])
+
+
+def test_sector_ap_aloft_veto_protects_rain(monkeypatch, tmp_path):
+    """A verified rain column aloft vetoes the sector-AP removal."""
+    slices = _sector_ap_volume(monkeypatch, trigger_on=True)
+    # Make the 3.3 deg sweep rain-like (dBZ 20, high RhoHV/SQI) over the
+    # same sector rows, so the 3x3 aloft window vetoes the removal.
+    field33 = np.full(slices[2]["field"].shape, 5.0)
+    field33[15:, :] = 20.0
+    slices[2]["field"] = np.ma.masked_invalid(field33)
+
+    out, report = qc.apply_quality_control(slices, tmp_path / "x.vol.nc4")
+
+    assert report["sector_ap_triggered"] is True
+    assert report["sweeps"][1]["removed_sector_ap"] == 0
+    assert not np.ma.is_masked(out[1]["field"][20, 50])

@@ -121,6 +121,45 @@ QC_DESPECKLE = True
 QC_DESPECKLE_MIN_NEIGHBOURS = 2
 QC_DESPECKLE_DBZ_MAX = 30.0
 
+# --- fallback rules (Dec 2026): sea-AP sector + near-radar ring ---------
+# Interim bridge until the two-layer static clutter-frequency map
+# (freq_static + freq_duct, built from clear-air scans) exists.  Evidence:
+# the 8 Dec 2026 evening surface duct over the Indian Ocean flooded
+# azimuth 80-170 deg with weak low-SQI echo (noise rule 21,699 -> 651,217
+# gates) while the median RhoHV of that noise ROSE to 0.80-0.86, so the
+# ordinary clutter rule (RhoHV < 0.80, dBZ < 30) let more than half of it
+# through.  The sector rule below is therefore gated by a per-scan
+# ducting trigger and a vertical-rain veto, and the ring rule only extends
+# the existing severe tier -- neither touches the global thresholds
+# (QC_NOISE_SQI_MIN / QC_CLUTTER_RHOHV_MAX stay put).
+# Near-radar ring: the severe tier stops at 2.5 deg, but the audit showed
+# 6,318 kept suspects with RhoHV < 0.60 at elevations ABOVE 2.5 deg inside
+# 0-10 km (4,705 of them RhoHV < 0.40).  Inside this low cylinder the
+# severe signature is just as unambiguous, so the tier is extended there.
+QC_NEAR_RADAR_RING_RANGE_KM = 10.0
+QC_NEAR_RADAR_RING_MAX_HEIGHT_KM = 2.0
+# Sea-AP sector rule: geometry + per-scan trigger + gate test.
+QC_SECTOR_AP_AZIMUTH_MIN_DEG = 75.0
+QC_SECTOR_AP_AZIMUTH_MAX_DEG = 175.0
+QC_SECTOR_AP_MAX_ELEVATION_DEG = 2.5
+QC_SECTOR_AP_MAX_HEIGHT_KM = 3.0
+# Ducting trigger: median SQI of valid gates in the sector at 0.5 deg.
+# Verified 8 Dec 2026: 0.59-0.66 on normal scans, 0.19 on ducting scans
+# (10:40/10:50/11:00 UTC), so 0.45 separates them with wide margin.
+QC_SECTOR_AP_TRIGGER_SQI_MEDIAN = 0.45
+QC_SECTOR_AP_SQI_MAX = 0.45
+QC_SECTOR_AP_RHOHV_MAX = 0.88
+QC_SECTOR_AP_DBZ_MAX = 30.0
+# Vertical-rain veto: a 3x3 window in the first sweep above 2.5 deg with
+# this many rain-like gates vetoes the sector-AP removal for the gate
+# below.  Verified 8 Dec 2026: the veto blocks only ~5% of sector
+# candidates at 10:50 UTC, so it protects real rain without neutering
+# the rule.
+QC_SECTOR_AP_ALOFT_DBZ_MIN = 15.0
+QC_SECTOR_AP_ALOFT_RHOHV_MIN = 0.92
+QC_SECTOR_AP_ALOFT_SQI_MIN = 0.50
+QC_SECTOR_AP_ALOFT_MIN_GATES = 3
+
 PLOT_RANGE_X_KM = 80.0
 PLOT_RANGE_Y_KM = 60.0
 CMAX_RANGE_X_KM = 80.0

@@ -40,6 +40,24 @@ speckle
     removed.  Only weak echo is eroded, so a lone convective core is never
     removed -- a small but real cell must survive the filter.
 
+near-radar ring (severe-tier extension, Dec 2026 fallback)
+    The severe tier stops at 2.5 deg, but the audit showed thousands of
+    kept suspects with RhoHV < 0.60 at higher elevations inside 0-10 km.
+    Inside the low cylinder (slant range <= 10 km, beam height <= 2 km)
+    the severe signature is just as unambiguous, so the tier is extended
+    there.
+
+sea-AP sector (ducting-triggered, Dec 2026 fallback)
+    An evening surface duct over the sea floods azimuth 75-175 deg with
+    weak low-SQI echo that the ordinary rules let through (median RhoHV
+    of the noise ROSE to 0.80-0.86, above the clutter cut).  This rule
+    fires ONLY when the scan itself shows ducting (median in-sector SQI
+    at 0.5 deg below 0.45), only at elevations <= 2.5 deg and beam height
+    <= 3.0 km, only on gates with a polarimetric defect (SQI < 0.45 or
+    RhoHV < 0.88) and dBZ < 30, and never when a rain column is verified
+    aloft (3x3 window at the first sweep above 2.5 deg).  It is an interim
+    bridge until the two-layer static clutter-frequency map exists.
+
 Every threshold is configurable and the applied values plus per-rule gate
 counts are returned in a report so a render can be reproduced and audited.
 
@@ -51,6 +69,9 @@ is the mitigation for strong clutter, and a |V| < 2 m/s gate was left out
 on purpose because the loader does not read the V companion volume. The
 report therefore also breaks removals down by ground-range band, and
 ``scripts/qc_validate.py`` compares the result against the vendor CMAX.
+The sea-AP sector rule is an interim bridge until the two-layer static
+clutter-frequency map (freq_static + freq_duct) is built from clear-air
+scans.
 """
 
 from __future__ import annotations
@@ -58,6 +79,7 @@ from __future__ import annotations
 import numpy as np
 from scipy.ndimage import convolve
 
+from radar_products.processing import beam_height_km
 from radar_products.config import (
     QC_BIO_DBZ_MAX,
     QC_BIO_RHOHV_MAX,
@@ -67,8 +89,22 @@ from radar_products.config import (
     QC_DESPECKLE,
     QC_DESPECKLE_DBZ_MAX,
     QC_DESPECKLE_MIN_NEIGHBOURS,
+    QC_NEAR_RADAR_RING_MAX_HEIGHT_KM,
+    QC_NEAR_RADAR_RING_RANGE_KM,
     QC_NOISE_DBZ_MAX,
     QC_NOISE_SQI_MIN,
+    QC_SECTOR_AP_ALOFT_DBZ_MIN,
+    QC_SECTOR_AP_ALOFT_MIN_GATES,
+    QC_SECTOR_AP_ALOFT_RHOHV_MIN,
+    QC_SECTOR_AP_ALOFT_SQI_MIN,
+    QC_SECTOR_AP_AZIMUTH_MAX_DEG,
+    QC_SECTOR_AP_AZIMUTH_MIN_DEG,
+    QC_SECTOR_AP_DBZ_MAX,
+    QC_SECTOR_AP_MAX_ELEVATION_DEG,
+    QC_SECTOR_AP_MAX_HEIGHT_KM,
+    QC_SECTOR_AP_RHOHV_MAX,
+    QC_SECTOR_AP_SQI_MAX,
+    QC_SECTOR_AP_TRIGGER_SQI_MEDIAN,
     QC_SEVERE_CLUTTER_DBZ_MAX,
     QC_SEVERE_CLUTTER_MAX_ELEVATION_DEG,
     QC_SEVERE_CLUTTER_RHOHV_MAX,
@@ -88,6 +124,22 @@ DEFAULT_THRESHOLDS = {
     "despeckle": QC_DESPECKLE,
     "despeckle_min_neighbours": QC_DESPECKLE_MIN_NEIGHBOURS,
     "despeckle_dbz_max": QC_DESPECKLE_DBZ_MAX,
+    "near_radar_ring_enabled": True,
+    "near_radar_ring_range_km": QC_NEAR_RADAR_RING_RANGE_KM,
+    "near_radar_ring_max_height_km": QC_NEAR_RADAR_RING_MAX_HEIGHT_KM,
+    "sector_ap_enabled": True,
+    "sector_ap_azimuth_min_deg": QC_SECTOR_AP_AZIMUTH_MIN_DEG,
+    "sector_ap_azimuth_max_deg": QC_SECTOR_AP_AZIMUTH_MAX_DEG,
+    "sector_ap_max_elevation_deg": QC_SECTOR_AP_MAX_ELEVATION_DEG,
+    "sector_ap_max_height_km": QC_SECTOR_AP_MAX_HEIGHT_KM,
+    "sector_ap_trigger_sqi_median": QC_SECTOR_AP_TRIGGER_SQI_MEDIAN,
+    "sector_ap_sqi_max": QC_SECTOR_AP_SQI_MAX,
+    "sector_ap_rhohv_max": QC_SECTOR_AP_RHOHV_MAX,
+    "sector_ap_dbz_max": QC_SECTOR_AP_DBZ_MAX,
+    "sector_ap_aloft_dbz_min": QC_SECTOR_AP_ALOFT_DBZ_MIN,
+    "sector_ap_aloft_rhohv_min": QC_SECTOR_AP_ALOFT_RHOHV_MIN,
+    "sector_ap_aloft_sqi_min": QC_SECTOR_AP_ALOFT_SQI_MIN,
+    "sector_ap_aloft_min_gates": QC_SECTOR_AP_ALOFT_MIN_GATES,
 }
 
 COMPANION_FIELDS = ("SQI", "RhoHV", "ZDR")
@@ -228,7 +280,114 @@ def is_reflectivity_field(field_name) -> bool:
     return key in REFLECTIVITY_FIELDS
 
 
-def apply_quality_control(slice_data_list, source_path, thresholds=None):
+def _range_centers_km(slice_data):
+    edges = np.asarray(slice_data["range_edges_km"], dtype=float)
+    return (edges[:-1] + edges[1:]) / 2.0
+
+
+def _beam_height_km(slice_data, radar_alt_km):
+    """Beam height (km, 4/3 Earth radius) per range bin of one sweep."""
+    centres = _range_centers_km(slice_data)
+    ground_range = centres * np.cos(np.deg2rad(float(slice_data["elevation"])))
+    return beam_height_km(ground_range, float(slice_data["elevation"]), radar_alt_km)
+
+
+def _sector_ap_trigger(slice_data_list, companions, th):
+    """Per-scan ducting trigger from the 0.5 deg sweep.
+
+    Returns ``(triggered, median_sqi)``; the median is over valid gates
+    with finite SQI inside the sector azimuth band.  A missing 0.5 deg
+    sweep or SQI companion returns ``(False, None)``: the sector rule
+    stays dormant rather than firing blind.
+    """
+    target = None
+    for item in slice_data_list:
+        if abs(float(item["elevation"]) - 0.5) <= 0.06:
+            target = item
+            break
+    if target is None:
+        return False, None
+    sqi = _aligned_companion_field(
+        target, _match_by_elevation(companions.get("SQI", []), target["elevation"]))
+    if sqi is None:
+        return False, None
+    dbz = _as_float(target["field"])
+    az = np.asarray(target.get("azimuth_centers"), dtype=float)
+    if az.size != sqi.shape[0]:
+        return False, None
+    sector = (az >= th["sector_ap_azimuth_min_deg"]) & (az <= th["sector_ap_azimuth_max_deg"])
+    valid = np.isfinite(dbz) & np.isfinite(sqi) & sector[:, None]
+    if not valid.any():
+        return False, None
+    median = float(np.median(sqi[valid]))
+    return median < th["sector_ap_trigger_sqi_median"], median
+
+
+def _aloft_rain_support_grid(slice_data_list, companions, th):
+    """Rain-like support in the first sweep above 2.5 deg.
+
+    Returns ``(support, aloft_slice)`` where ``support`` is a boolean
+    array on the aloft sweep's own polar grid, True where a 3x3 window
+    (azimuth wraps) holds >= ``sector_ap_aloft_min_gates`` rain-like gates
+    (dBZ >= 15, RhoHV >= 0.92, SQI >= 0.50, raw pre-QC moments).  Returns
+    ``(None, None)`` when the aloft sweep or its companions are missing or
+    misaligned: the veto then simply does not fire (the sector rule's own
+    polarimetric defect test still has to pass).
+    """
+    aloft = None
+    for item in slice_data_list:
+        if float(item["elevation"]) > th["sector_ap_max_elevation_deg"]:
+            if aloft is None or float(item["elevation"]) < float(aloft["elevation"]):
+                aloft = item
+    if aloft is None:
+        return None, None
+    dbz = _as_float(aloft["field"])
+    rho = _aligned_companion_field(
+        aloft, _match_by_elevation(companions.get("RhoHV", []), aloft["elevation"]))
+    sqi = _aligned_companion_field(
+        aloft, _match_by_elevation(companions.get("SQI", []), aloft["elevation"]))
+    if rho is None or sqi is None:
+        return None, None
+    rain_like = (
+        np.isfinite(dbz) & (dbz >= th["sector_ap_aloft_dbz_min"])
+        & np.isfinite(rho) & (rho >= th["sector_ap_aloft_rhohv_min"])
+        & np.isfinite(sqi) & (sqi >= th["sector_ap_aloft_sqi_min"])
+    )
+    window = _neighbour_count(rain_like) + rain_like.astype(int)
+    return window >= th["sector_ap_aloft_min_gates"], aloft
+
+
+def _sample_support_on_target(support, aloft_slice, target_slice):
+    """Nearest-neighbour resample of an aloft support grid onto a target sweep.
+
+    Azimuth is matched circularly, range by nearest bin centre.  The
+    common case (identical grids) short-circuits to the array itself.
+    """
+    target_shape = np.shape(_as_float(target_slice["field"]))
+    target_az = target_slice.get("azimuth_centers")
+    aloft_az = aloft_slice.get("azimuth_centers")
+    if support.shape == target_shape and (
+        target_az is None or aloft_az is None or np.allclose(
+            np.asarray(target_az, dtype=float), np.asarray(aloft_az, dtype=float))
+    ):
+        return support
+    if target_az is None or aloft_az is None:
+        return np.zeros(target_shape, dtype=bool)
+    target_az = np.asarray(target_az, dtype=float)
+    aloft_az = np.asarray(aloft_az, dtype=float)
+    diff = np.abs((target_az[:, None] - aloft_az[None, :] + 180.0) % 360.0 - 180.0)
+    az_map = diff.argmin(axis=1)
+    aloft_rc = _range_centers_km(aloft_slice)
+    target_rc = _range_centers_km(target_slice)
+    pos = np.searchsorted(aloft_rc, target_rc)
+    pos = np.clip(pos, 1, aloft_rc.size - 1)
+    left = aloft_rc[pos - 1]
+    right = aloft_rc[pos]
+    rng_map = np.where(target_rc - left <= right - target_rc, pos - 1, pos)
+    return support[az_map[:, None], rng_map[None, :]]
+
+
+def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_alt_km=0.0):
     """Mask non-meteorological gates in polar space.
 
     Returns ``(slice_data_list, report)``.  The slices are modified in place:
@@ -248,6 +407,22 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None):
         "removed_total": 0,
         "gates_total": 0,
     }
+
+    # Fallback pre-computation (Dec 2026): the sea-AP trigger is a
+    # per-scan property from the 0.5 deg sweep, and the vertical-rain veto
+    # reads the raw first sweep above 2.5 deg -- both must be computed
+    # before any sweep is masked in place.
+    sector_triggered, sector_median_sqi = (False, None)
+    aloft_support, aloft_slice = (None, None)
+    if th["sector_ap_enabled"]:
+        sector_triggered, sector_median_sqi = _sector_ap_trigger(
+            slice_data_list, companions, th)
+        aloft_support, aloft_slice = _aloft_rain_support_grid(
+            slice_data_list, companions, th)
+    report["sector_ap_triggered"] = bool(sector_triggered)
+    report["sector_ap_median_sqi_05deg"] = sector_median_sqi
+    report["sector_ap_aloft_unavailable"] = bool(
+        th["sector_ap_enabled"] and aloft_slice is None)
 
     for slice_data in slice_data_list:
         dbz = _as_float(slice_data["field"])
@@ -307,6 +482,69 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None):
                 "elevation": float(slice_data["elevation"]),
                 "field": field_name,
             })
+
+        # Fallback rules (Dec 2026) -- interim bridge until the static
+        # clutter-frequency map exists.  Both run in polar space after the
+        # companion-moment checks and before despeckle.  The per-rule
+        # counts follow the existing convention: gates matching the rule
+        # (on valid gates), not gates uniquely removed by it.
+        heights = None
+        if th["near_radar_ring_enabled"] or th["sector_ap_enabled"]:
+            heights = _beam_height_km(slice_data, radar_alt_km)
+        centres = _range_centers_km(slice_data)
+
+        if th["near_radar_ring_enabled"] and rho is not None:
+            # Near-radar ring: the severe tier stops at 2.5 deg, but the
+            # audit showed 6,318 kept suspects with RhoHV < 0.60 above
+            # 2.5 deg inside 0-10 km.  Extend the tier inside the low
+            # cylinder (slant <= 10 km, beam height <= 2 km); below
+            # 2.5 deg the ordinary severe tier already covers these gates.
+            if float(slice_data["elevation"]) > th["severe_clutter_max_elevation_deg"]:
+                ring = (centres[None, :] <= th["near_radar_ring_range_km"]) \
+                    & (heights[None, :] <= th["near_radar_ring_max_height_km"])
+                bad = valid & ring & np.isfinite(rho) \
+                    & (rho < th["severe_clutter_rhohv_max"]) \
+                    & (dbz < th["severe_clutter_dbz_max"])
+                keep &= ~bad
+                counts["removed_near_radar_severe"] = int(bad.sum())
+            else:
+                counts["removed_near_radar_severe"] = 0
+        else:
+            counts["removed_near_radar_severe"] = 0
+
+        if th["sector_ap_enabled"] and sector_triggered \
+                and float(slice_data["elevation"]) <= th["sector_ap_max_elevation_deg"]:
+            # Sea-AP sector: fires only on a ducting scan, only inside
+            # the sector and below 3 km beam height, only on gates with
+            # a polarimetric defect, and never where rain is verified
+            # aloft.  Real marine rain (high RhoHV/SQI, vertical extent)
+            # passes all three guards.
+            az = np.asarray(slice_data.get("azimuth_centers"), dtype=float)
+            if az.size == dbz.shape[0]:
+                sector = (az >= th["sector_ap_azimuth_min_deg"]) \
+                    & (az <= th["sector_ap_azimuth_max_deg"])
+                geometry = sector[:, None] \
+                    & (heights[None, :] <= th["sector_ap_max_height_km"])
+                defect = np.zeros_like(valid)
+                if sqi is not None:
+                    defect |= np.isfinite(sqi) & (sqi < th["sector_ap_sqi_max"])
+                if rho is not None:
+                    defect |= np.isfinite(rho) & (rho < th["sector_ap_rhohv_max"])
+                if sqi is None and rho is None:
+                    counts["removed_sector_ap"] = 0
+                else:
+                    support = np.zeros_like(valid)
+                    if aloft_support is not None:
+                        support = _sample_support_on_target(
+                            aloft_support, aloft_slice, slice_data)
+                    bad = valid & geometry & defect \
+                        & (dbz < th["sector_ap_dbz_max"]) & ~support
+                    keep &= ~bad
+                    counts["removed_sector_ap"] = int(bad.sum())
+            else:
+                counts["removed_sector_ap"] = 0
+        else:
+            counts["removed_sector_ap"] = 0
 
         if th["despeckle"]:
             # Only erode weak echo.  A lone strong gate may still be a real
