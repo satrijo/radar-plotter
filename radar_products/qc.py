@@ -24,6 +24,13 @@ ground clutter and vegetation
     dBZ ceiling keeps convective cores untouched even when correlation is
     temporarily depressed inside a heavy cell.
 
+severe ground clutter (low elevations only)
+    The ordinary clutter rule is capped at 30 dBZ, so strong terrain /
+    ship / AP echo (35-65 dBZ, RhoHV 0.2-0.65) survives untouched.  Below
+    RhoHV 0.60 at low elevation the signature is unambiguous -- heavy
+    tropical cores rarely drop below ~0.65-0.75 -- so this tier runs
+    without the 30 dBZ ceiling (capped at 70 dBZ instead).
+
 biological scatterers (insects, birds)
     Insects and birds produce high differential reflectivity together with
     low RhoHV.  Precipitation keeps ZDR near 0 dB.
@@ -39,8 +46,10 @@ counts are returned in a report so a render can be reproduced and audited.
 Known limitations (audit F-10): the thresholds are single fixed values,
 not a fuzzy-logic / multi-feature classifier; the SQI cut is the same at
 every elevation although published optima vary with elevation; velocity
-(V ~= 0 for ground clutter) and KDP/PhiDP are not used. The report
-therefore also breaks removals down by ground-range band, and
+(V ~= 0 for ground clutter) and KDP/PhiDP are not used -- the severe tier
+is the mitigation for strong clutter, and a |V| < 2 m/s gate was left out
+on purpose because the loader does not read the V companion volume. The
+report therefore also breaks removals down by ground-range band, and
 ``scripts/qc_validate.py`` compares the result against the vendor CMAX.
 """
 
@@ -60,6 +69,9 @@ from radar_products.config import (
     QC_DESPECKLE_MIN_NEIGHBOURS,
     QC_NOISE_DBZ_MAX,
     QC_NOISE_SQI_MIN,
+    QC_SEVERE_CLUTTER_DBZ_MAX,
+    QC_SEVERE_CLUTTER_MAX_ELEVATION_DEG,
+    QC_SEVERE_CLUTTER_RHOHV_MAX,
 )
 
 DEFAULT_THRESHOLDS = {
@@ -67,6 +79,9 @@ DEFAULT_THRESHOLDS = {
     "noise_dbz_max": QC_NOISE_DBZ_MAX,
     "clutter_rhohv_max": QC_CLUTTER_RHOHV_MAX,
     "clutter_dbz_max": QC_CLUTTER_DBZ_MAX,
+    "severe_clutter_rhohv_max": QC_SEVERE_CLUTTER_RHOHV_MAX,
+    "severe_clutter_max_elevation_deg": QC_SEVERE_CLUTTER_MAX_ELEVATION_DEG,
+    "severe_clutter_dbz_max": QC_SEVERE_CLUTTER_DBZ_MAX,
     "bio_zdr_min": QC_BIO_ZDR_MIN,
     "bio_rhohv_max": QC_BIO_RHOHV_MAX,
     "bio_dbz_max": QC_BIO_DBZ_MAX,
@@ -145,9 +160,44 @@ def _as_float(field):
 
 
 def _neighbour_count(valid):
+    """Count valid neighbours in the 3x3 polar neighbourhood.
+
+    Azimuth (axis 0) wraps across the 0/360 deg seam; range (axis 1) does
+    not -- a gate at the first/last range bin has no neighbour beyond the
+    edge.  The old mode="constant" version undercounted neighbours next to
+    the seam (QC audit, Dec 2026).
+    """
     kernel = np.ones((3, 3), dtype=float)
     kernel[1, 1] = 0.0
-    return convolve(valid.astype(float), kernel, mode="constant", cval=0.0)
+    padded = np.pad(valid.astype(float), ((1, 1), (1, 1)),
+                    mode="constant", constant_values=0.0)
+    padded[0, 1:-1] = valid[-1, :].astype(float)
+    padded[-1, 1:-1] = valid[0, :].astype(float)
+    return convolve(padded, kernel, mode="constant", cval=0.0)[1:-1, 1:-1]
+
+
+def _aligned_companion_field(slice_data, comp_slice):
+    """Return a companion slice's field as a float array, or None.
+
+    Guards the element-wise QC masks against a companion slice whose shape
+    or azimuth ordering does not match the dBZ slice (QC audit, Dec 2026):
+    a misaligned companion must never silently mask the wrong gates.
+    """
+    if comp_slice is None:
+        return None
+    field = _as_float(comp_slice["field"])
+    if field.shape != np.shape(_as_float(slice_data["field"])):
+        return None
+    az = slice_data.get("azimuth_centers")
+    caz = comp_slice.get("azimuth_centers")
+    if az is not None and caz is not None:
+        try:
+            if not np.allclose(np.asarray(az, dtype=float),
+                               np.asarray(caz, dtype=float)):
+                return None
+        except Exception:
+            return None
+    return field
 
 
 RANGE_BANDS_KM = ((0.0, 50.0), (50.0, 100.0), (100.0, 150.0), (150.0, 250.0))
@@ -193,6 +243,7 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None):
         "status": "applied" if companions else "unavailable",
         "thresholds": th,
         "companion_files": {k: v.name for k, v in companion_paths(source_path).items()},
+        "companion_skipped": [],
         "sweeps": [],
         "removed_total": 0,
         "gates_total": 0,
@@ -206,32 +257,56 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None):
 
         keep = valid.copy()
         counts = {"total_gates": int(valid.sum())}
+        skipped = []
 
         sqi_slice = _match_by_elevation(companions.get("SQI", []), slice_data["elevation"])
-        if sqi_slice is not None:
-            sqi = _as_float(sqi_slice["field"])
+        sqi = _aligned_companion_field(slice_data, sqi_slice)
+        if sqi_slice is not None and sqi is None:
+            skipped.append("SQI")
+        if sqi is not None:
             bad = valid & np.isfinite(sqi) & (sqi < th["noise_sqi_min"]) \
                 & (dbz < th["noise_dbz_max"])
             keep &= ~bad
             counts["removed_noise"] = int(bad.sum())
 
         rho_slice = _match_by_elevation(companions.get("RhoHV", []), slice_data["elevation"])
-        if rho_slice is not None:
-            rho = _as_float(rho_slice["field"])
+        rho = _aligned_companion_field(slice_data, rho_slice)
+        if rho_slice is not None and rho is None:
+            skipped.append("RhoHV")
+        if rho is not None:
             bad = valid & np.isfinite(rho) & (rho < th["clutter_rhohv_max"]) \
                 & (dbz < th["clutter_dbz_max"])
             keep &= ~bad
             counts["removed_clutter"] = int(bad.sum())
 
+            # Severe-clutter tier: strong low-elevation echo with very low
+            # correlation.  No 30 dBZ ceiling here (capped at 70 dBZ); the
+            # ordinary clutter rule above leaves that whole band untouched.
+            if float(slice_data["elevation"]) <= th["severe_clutter_max_elevation_deg"]:
+                bad = valid & np.isfinite(rho) \
+                    & (rho < th["severe_clutter_rhohv_max"]) \
+                    & (dbz < th["severe_clutter_dbz_max"])
+                keep &= ~bad
+                counts["removed_severe_clutter"] = int(bad.sum())
+            else:
+                counts["removed_severe_clutter"] = 0
+
         zdr_slice = _match_by_elevation(companions.get("ZDR", []), slice_data["elevation"])
-        if zdr_slice is not None and rho_slice is not None:
-            zdr = _as_float(zdr_slice["field"])
-            rho = _as_float(rho_slice["field"])
+        zdr = _aligned_companion_field(slice_data, zdr_slice)
+        if zdr_slice is not None and zdr is None:
+            skipped.append("ZDR")
+        if zdr is not None and rho is not None:
             bad = valid & np.isfinite(zdr) & np.isfinite(rho) \
                 & (zdr > th["bio_zdr_min"]) & (rho < th["bio_rhohv_max"]) \
                 & (dbz < th["bio_dbz_max"])
             keep &= ~bad
             counts["removed_biological"] = int(bad.sum())
+
+        for field_name in skipped:
+            report["companion_skipped"].append({
+                "elevation": float(slice_data["elevation"]),
+                "field": field_name,
+            })
 
         if th["despeckle"]:
             # Only erode weak echo.  A lone strong gate may still be a real

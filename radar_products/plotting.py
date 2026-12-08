@@ -174,14 +174,17 @@ def render_elevation_frame(slice_data):
     display_field = np.ma.asarray(elevation_data["field"])
     if display_min is not None:
         display_field = np.ma.masked_less(display_field, display_min)
-    # Same display chain as plot_product (audit F-14): smoothing and the
-    # small-cluster filter, so the GIF and the PNG show the same picture.
-    display_field = smooth_masked_field(display_field, DISPLAY_SMOOTH_SIGMA, display_min)
-    if display_min is not None:
-        display_field = np.ma.masked_less(display_field, display_min)
+    # Same display chain as plot_product (audit F-14): drop small clusters
+    # BEFORE smoothing, so the GIF and the PNG show the same picture.
+    # Smoothing first inflated tiny specks past the area threshold and
+    # smoothed real tight cells down before the keep-peak check (QC audit,
+    # Dec 2026).
     display_field = drop_small_echo_clusters(
         display_field, elevation_data.get("grid_resolution_km"), DISPLAY_MIN_ECHO_AREA_KM2,
         DISPLAY_KEEP_CLUSTER_PEAK_DBZ)
+    display_field = smooth_masked_field(display_field, DISPLAY_SMOOTH_SIGMA, display_min)
+    if display_min is not None:
+        display_field = np.ma.masked_less(display_field, display_min)
     cmap, norm = make_field_colormap(elevation_data)
     cmap.set_bad(TRANSPARENT_COLOR)
 
@@ -247,12 +250,15 @@ def plot_product(product_data, output_file):
     display_field = np.ma.asarray(product_data["field"])
     if display_min is not None:
         display_field = np.ma.masked_less(display_field, display_min)
-    display_field = smooth_masked_field(display_field, DISPLAY_SMOOTH_SIGMA, display_min)
-    if display_min is not None:
-        display_field = np.ma.masked_less(display_field, display_min)
+    # Drop small clusters BEFORE smoothing (QC audit, Dec 2026): smoothing
+    # first inflated tiny specks past the area threshold and smoothed real
+    # tight cells down before the keep-peak check.
     display_field = drop_small_echo_clusters(
         display_field, product_data.get("grid_resolution_km"), DISPLAY_MIN_ECHO_AREA_KM2,
         DISPLAY_KEEP_CLUSTER_PEAK_DBZ)
+    display_field = smooth_masked_field(display_field, DISPLAY_SMOOTH_SIGMA, display_min)
+    if display_min is not None:
+        display_field = np.ma.masked_less(display_field, display_min)
     cmap, norm = make_product_colormap(product_data)
     cmap.set_bad(TRANSPARENT_COLOR)
 

@@ -9,6 +9,7 @@ from radar_products.config import (
     DISPLAY_MIN_DBZ,
     AZIMUTH_FULL_CIRCLE_DEG,
     MIN_SAMPLE_WEIGHT,
+    SMOOTH_MIN_SAMPLE_WEIGHT,
 )
 
 
@@ -101,8 +102,11 @@ def smooth_masked_field(field, sigma, minimum=None):
     smoothed_values = gaussian_filter(values * weights, sigma=sigma)
     smoothed_weights = gaussian_filter(weights, sigma=sigma)
 
+    # SMOOTH_MIN_SAMPLE_WEIGHT (0.5), not MIN_SAMPLE_WEIGHT (0.05): the
+    # 0.05 cutoff let the Gaussian tail dilate every echo edge outward by
+    # ~330 m.  The Cartesian resampling above still uses 0.05.
     smoothed = np.full(values.shape, np.nan, dtype=float)
-    valid = smoothed_weights > MIN_SAMPLE_WEIGHT
+    valid = smoothed_weights > SMOOTH_MIN_SAMPLE_WEIGHT
     smoothed[valid] = smoothed_values[valid] / smoothed_weights[valid]
     smoothed = np.ma.masked_invalid(smoothed)
     return np.ma.masked_less(smoothed, minimum) if minimum is not None else np.ma.masked_invalid(smoothed)

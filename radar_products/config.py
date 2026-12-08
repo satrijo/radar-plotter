@@ -64,10 +64,12 @@ LEGEND_STYLE = "gradient"
 # Polar QC still lets through tiny groups of good gates (insects, AP,
 # residual clutter); at 50 m grid resolution each one becomes a visible
 # speck once the display smoothing widens it.  0 disables the filter.
-DISPLAY_MIN_ECHO_AREA_KM2 = 2.0
+DISPLAY_MIN_ECHO_AREA_KM2 = 1.5
 # A small cluster that still contains a core this strong is real
-# convection, not clutter, and is kept regardless of its area.
-DISPLAY_KEEP_CLUSTER_PEAK_DBZ = 45.0
+# convection, not clutter, and is kept regardless of its area.  Lowered
+# 45 -> 35 (QC audit, Dec 2026): a nascent tropical cell is often
+# 0.5-2.0 km2 at 32-42 dBZ for a whole scan and must not be erased.
+DISPLAY_KEEP_CLUSTER_PEAK_DBZ = 35.0
 # Resampling of the radar overlay.  "nearest" keeps every source pixel as
 # a hard block; "bilinear" blends them, matching modern radar viewers.
 RADAR_OVERLAY_INTERPOLATION = "bilinear"
@@ -77,18 +79,41 @@ RADAR_OVERLAY_INTERPOLATION = "bilinear"
 # masked gate can never leak into the composite.  The thresholds were
 # calibrated against the vendor RhoHV / ZDR / SQI moments of the same scan.
 QC_ENABLED = True
-QC_NOISE_SQI_MIN = 0.50
+# Lowered 0.50 -> 0.25 (QC audit, Dec 2026): SQI tracks Doppler spectrum
+# width (turbulence/shear), not just SNR, so 0.50 scrubbed gust fronts,
+# outflow boundaries and sheared flanks at 10-20 dBZ.  Operational optima
+# are 0.15-0.30; ground clutter has high SQI anyway, so nothing is lost.
+QC_NOISE_SQI_MIN = 0.25
 QC_NOISE_DBZ_MAX = 20.0
-QC_CLUTTER_RHOHV_MAX = 0.85
+# Lowered 0.85 -> 0.80 (QC audit, Dec 2026): a uniform 0.85 cut bit into
+# the tropical melting-layer bright band (RhoHV often 0.80-0.88) and noisy
+# far-range stratiform echo.
+QC_CLUTTER_RHOHV_MAX = 0.80
 QC_CLUTTER_DBZ_MAX = 30.0
+# Severe-clutter tier (QC audit, Dec 2026): the 30 dBZ ceiling on the
+# ordinary clutter rule lets strong terrain / ship / AP echo (35-65 dBZ,
+# RhoHV 0.2-0.65) survive untouched.  Below RhoHV 0.60 at low elevation the
+# signature is unambiguous -- heavy tropical cores rarely drop below
+# ~0.65-0.75 -- so this tier has a much higher ceiling.  Velocity is NOT
+# used as a gate: the QC loader does not read the V companion volume.
+QC_SEVERE_CLUTTER_RHOHV_MAX = 0.60
+QC_SEVERE_CLUTTER_MAX_ELEVATION_DEG = 2.5
+QC_SEVERE_CLUTTER_DBZ_MAX = 70.0
 QC_BIO_ZDR_MIN = 4.0
-QC_BIO_RHOHV_MAX = 0.85
+# Raised 0.85 -> 0.90 (QC audit, Dec 2026): with 0.85 the bio rule was a
+# strict subset of the clutter rule (0.85 <= 0.85, 25 <= 30) and removed 0
+# additional gates.  At 0.90 it actually filters 0.80-0.90 high-ZDR
+# biological echo.  QC_BIO_DBZ_MAX below MUST stay: it is the ceiling that
+# protects hail / mixed-phase cores, which share the bio signature.
+QC_BIO_RHOHV_MAX = 0.90
 # Biological scatterers (insects, birds) are weak.  Without a ceiling this
 # rule also removed strong echo, because hail and mixed-phase cores show
 # high ZDR with depressed RhoHV -- the same signature as insects.
 QC_BIO_DBZ_MAX = 25.0
 QC_DESPECKLE = True
-QC_DESPECKLE_MIN_NEIGHBOURS = 1
+# Raised 1 -> 2 (QC audit, Dec 2026): requiring only 1 of 8 neighbours
+# removed strictly 1-gate specks; every 2-gate noise/clutter pair survived.
+QC_DESPECKLE_MIN_NEIGHBOURS = 2
 QC_DESPECKLE_DBZ_MAX = 30.0
 
 PLOT_RANGE_X_KM = 80.0
@@ -219,6 +244,11 @@ RAINBOW_DEFAULT_MIN_VALUE = "-31.5"
 RAINBOW_DEFAULT_MAX_VALUE = "95.5"
 MISSING_VALUE_THRESHOLD = -1000.0
 MIN_SAMPLE_WEIGHT = 0.05
+# Weight cutoff for display smoothing ONLY (QC audit, Dec 2026).  The 0.05
+# cutoff dilates every echo edge outward by ~330 m at 50 m grid resolution;
+# 0.5 keeps the smoothing local.  Kept separate from MIN_SAMPLE_WEIGHT on
+# purpose: the Cartesian resampling in processing.py must keep 0.05.
+SMOOTH_MIN_SAMPLE_WEIGHT = 0.5
 
 # Legacy fallback scale (16 levels, -10..64). The ACTIVE reflectivity scale
 # is the vendor scale in field_specs.py (VENDOR_CMAX_LABELS/COLORS); these
