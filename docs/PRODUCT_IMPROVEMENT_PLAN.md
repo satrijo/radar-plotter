@@ -9,7 +9,7 @@
 
 - **MDQI and ET exist** as separate per-field `.vol` files (`*MDQI.vol` 0–1, 100% valid; `*ET.vol` 0–0.0001, 21–40% valid — NOT echo-top height in km). The "absent" claim below was only true for the `datatypes` list of `*dBZ.vol.nc4`; the per-field `.vol` files were never checked. Their disposition (no QC gate) is unchanged; only the reason changed.
 - **CCOR confirmed:** Clutter Correction, 0–80 dB = +(dBuZ − dBZ) (r = +0.993/+0.997; `gdrx_tripccorthres = 20` is real in the host `.vol` header; positive sign, not negative). dBuZ is unfiltered pre-GIP reflectivity.
-- **P0.2 status (8 Dec 2026 ~23:30 WIB): FAILED verification, STOPPED, not committed/pushed.** See §4 P0.2 note and §6 Q2. P0.3/P0.4 have not started.
+- **P0.2 status (9 Dec 2026 ~06:00 WIB): DONE, commit fa201fe, pushed.** broken_bracket redefined from RAW pre-QC volume; broken_bracket_fraction 07:40 = 2.98% accepted as new bar (87.5% of flagged cells within 1 km of echo, 99.95% within 5 km; visual regression from 40.4% fixed); 10:50 ducting = 20.9% known limitation, flagged by ducting badge. pytest 67 passed + 3 skipped; A/B 6 scans 0-diff vs 16120d8. P0.3/P0.4 have not started.
 
 ## Current state (8 Dec 2026)
 
