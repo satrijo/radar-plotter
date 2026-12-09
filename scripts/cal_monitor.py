@@ -13,14 +13,17 @@ Per-scan metrics computed on raw (pre-QC) sweeps:
    open it separately to read slices.
 2. Light-rain ZDR median (``zdr_median_light_rain``) over gates satisfying
    ``20 <= dBZ <= 25``, ``RhoHV > 0.98``, and ``beam_height_km < 3.0``
-   (heights via ``qc._beam_height_km``), requiring ``n_gates >= 100``.
+   (heights via ``qc._beam_height_km``), requiring ``n_gates >= 1000``
+   (``MIN_GATES_LIGHT_RAIN_ZDR``).
 3. Light-rain H/V/ZDR internal consistency residual (``zdr_residual_dbz_dbzv``):
    ``median(dBZ - dBZv - ZDR)`` over the same light-rain gate selection
-   (requires ``dBZv`` and ``ZDR`` companions; ``n_gates >= 100``).
+   (requires ``dBZv`` and ``ZDR`` companions; ``n_gates >= 100``,
+   ``MIN_GATES_RES_HV``).
    Sign convention: ideally ``ZDR = dBZ - dBZv``, so an additive bias ``+delta``
    in ``ZDR`` shifts ``dBZ - dBZv - ZDR`` by ``-delta``.
 4. Moderate-rain polarimetric self-consistency (``35 <= dBZ <= 45``,
-   ``RhoHV > 0.98``, ``beam_height_km < 3.0``, ``n_gates >= 100``):
+   ``RhoHV > 0.98``, ``beam_height_km < 3.0``, ``n_gates >= 500``,
+   ``MIN_GATES_SC``):
    - Empirical S-band Z-ZDR relation (derived by equating Marshall & Palmer
      1948 ``Z = 200 * R^1.6``, also used in ``radar_products/config.py``, with
      the Ryzhkov, Giangrande & Schuur 2005 JPOLE S-band polarimetric estimator
@@ -76,7 +79,9 @@ from radar_products.metadata import extract_calibration_metadata
 
 CAL_COMPANION_FIELDS = ("SQI", "RhoHV", "ZDR", "dBZv", "KDP")
 
-MIN_GATES_DEFAULT = 100
+MIN_GATES_RES_HV = 100
+MIN_GATES_LIGHT_RAIN_ZDR = 1000
+MIN_GATES_SC = 500
 LIGHT_RAIN_DBZ_MIN = 20.0
 LIGHT_RAIN_DBZ_MAX = 25.0
 MODERATE_RAIN_DBZ_MIN = 35.0
@@ -130,7 +135,9 @@ SELF_CONSISTENCY_RELATIONS = {
 
 ZDR_CONSISTENCY_THRESHOLD_DB = 0.2
 Z_CONSISTENCY_THRESHOLD_DB = 1.0
+MIN_REGIME_SCANS = 6
 REMOVAL_SPIKE_MULTIPLIER = 2.0
+REMOVAL_HARD_CEILING = 1_800_000
 
 FLAG_DEFINITIONS = {
     "flag_zdr_consistency": (
@@ -145,8 +152,12 @@ FLAG_DEFINITIONS = {
         f"(Ryzhkov et al. 2005 / Gorgucci et al. 1999 S-band relation)"
     ),
     "flag_removal_spike": (
-        f"QC REMOVAL ANOMALY (--with-qc only): "
-        f"any scan with removed_total > {REMOVAL_SPIKE_MULTIPLIER:.1f}x daily median removed_total"
+        f"QC REMOVAL ANOMALY (--with-qc only): regime-stratified test over ok scans — "
+        f"non-ducting (sector_ap_triggered==False) scan with removed_total > "
+        f"{REMOVAL_SPIKE_MULTIPLIER:.1f}x non-ducting median (when n_non_duct >= {MIN_REGIME_SCANS}), "
+        f"OR ducting (sector_ap_triggered==True) scan with removed_total > "
+        f"{REMOVAL_SPIKE_MULTIPLIER:.1f}x ducting median (when n_duct >= {MIN_REGIME_SCANS}), "
+        f"OR any scan with removed_total > {REMOVAL_HARD_CEILING:,} hard ceiling"
     ),
 }
 
@@ -198,7 +209,8 @@ def compute_light_rain_metrics(
     slice_data_list,
     companions,
     radar_alt_km: float = 0.0,
-    min_gates: int = MIN_GATES_DEFAULT,
+    min_gates_zdr: int = MIN_GATES_LIGHT_RAIN_ZDR,
+    min_gates_res_hv: int = MIN_GATES_RES_HV,
 ) -> dict:
     """Compute light-rain ZDR median and ``dBZ - dBZv - ZDR`` residual.
 
@@ -262,22 +274,22 @@ def compute_light_rain_metrics(
     n_zdr = int(zdr_all.size)
     n_res = int(res_all.size)
 
-    if n_zdr >= min_gates:
+    if n_zdr >= min_gates_zdr:
         zdr_median = float(np.median(zdr_all))
     else:
         zdr_median = None
         if rho_slices and zdr_slices:
             missing.append(
-                f"light-rain ZDR n_gates={n_zdr} < {min_gates} (20-25 dBZ, RhoHV>0.98, h<3 km)"
+                f"light-rain ZDR n_gates={n_zdr} < {min_gates_zdr} (20-25 dBZ, RhoHV>0.98, h<3 km)"
             )
 
-    if n_res >= min_gates:
+    if n_res >= min_gates_res_hv:
         zdr_residual = float(np.median(res_all))
     else:
         zdr_residual = None
         if rho_slices and zdr_slices and dbzv_slices:
             missing.append(
-                f"light-rain dBZ-dBZv-ZDR n_gates={n_res} < {min_gates}"
+                f"light-rain dBZ-dBZv-ZDR n_gates={n_res} < {min_gates_res_hv}"
             )
 
     return {
@@ -293,7 +305,7 @@ def compute_self_consistency_metrics(
     slice_data_list,
     companions,
     radar_alt_km: float = 0.0,
-    min_gates: int = MIN_GATES_DEFAULT,
+    min_gates_sc: int = MIN_GATES_SC,
 ) -> dict:
     """Compute moderate-rain Z-ZDR and Z-ZDR-KDP self-consistency residuals.
 
@@ -382,7 +394,7 @@ def compute_self_consistency_metrics(
     n_zdr = int(zdr_obs_all.size)
     n_kdp = int(kdp_obs_all.size)
 
-    if n_zdr >= min_gates:
+    if n_zdr >= min_gates_sc:
         zdr_obs_med = float(np.median(zdr_obs_all))
         zdr_exp_med = float(np.median(zdr_exp_all))
         zdr_res_med = float(np.median(zdr_res_all))
@@ -392,10 +404,10 @@ def compute_self_consistency_metrics(
         zdr_res_med = None
         if rho_slices and zdr_slices:
             missing.append(
-                f"moderate-rain Z-ZDR n_gates={n_zdr} < {min_gates} (35-45 dBZ, RhoHV>0.98, h<3 km)"
+                f"moderate-rain Z-ZDR n_gates={n_zdr} < {min_gates_sc} (35-45 dBZ, RhoHV>0.98, h<3 km)"
             )
 
-    if n_kdp >= min_gates:
+    if n_kdp >= min_gates_sc:
         kdp_obs_med = float(np.median(kdp_obs_all))
         kdp_exp_med = float(np.median(kdp_exp_all))
         kdp_res_med = float(np.median(kdp_res_all))
@@ -407,7 +419,7 @@ def compute_self_consistency_metrics(
         z_res_med = None
         if rho_slices and zdr_slices and kdp_slices:
             missing.append(
-                f"moderate-rain Z-ZDR-KDP n_gates={n_kdp} < {min_gates} (KDP > 0)"
+                f"moderate-rain Z-ZDR-KDP n_gates={n_kdp} < {min_gates_sc} (KDP > 0)"
             )
 
     return {
@@ -461,7 +473,9 @@ def analyze_volume_slices(
     cal_meta: dict | None = None,
     cal_missing: list[str] | None = None,
     qc_report: dict | None = None,
-    min_gates: int = MIN_GATES_DEFAULT,
+    min_gates_zdr: int = MIN_GATES_LIGHT_RAIN_ZDR,
+    min_gates_res_hv: int = MIN_GATES_RES_HV,
+    min_gates_sc: int = MIN_GATES_SC,
 ) -> dict:
     """Compute all per-scan calibration and consistency metrics on in-memory slices."""
     display_time, date_str, utc_hour = parse_scan_time(time_label, file_name)
@@ -482,10 +496,17 @@ def analyze_volume_slices(
             missing.append(note)
 
     light = compute_light_rain_metrics(
-        slice_data_list, companions, radar_alt_km=radar_alt_km, min_gates=min_gates
+        slice_data_list,
+        companions,
+        radar_alt_km=radar_alt_km,
+        min_gates_zdr=min_gates_zdr,
+        min_gates_res_hv=min_gates_res_hv,
     )
     sc = compute_self_consistency_metrics(
-        slice_data_list, companions, radar_alt_km=radar_alt_km, min_gates=min_gates
+        slice_data_list,
+        companions,
+        radar_alt_km=radar_alt_km,
+        min_gates_sc=min_gates_sc,
     )
     sector = compute_sector_ap_metrics(slice_data_list, companions)
 
@@ -556,7 +577,9 @@ def analyze_scan_file(
     scan_path: Path,
     *,
     with_qc: bool = False,
-    min_gates: int = MIN_GATES_DEFAULT,
+    min_gates_zdr: int = MIN_GATES_LIGHT_RAIN_ZDR,
+    min_gates_res_hv: int = MIN_GATES_RES_HV,
+    min_gates_sc: int = MIN_GATES_SC,
 ) -> dict:
     """Load one radar scan file and compute all per-scan metrics."""
     from radar_products.source import load_radar_file
@@ -618,7 +641,9 @@ def analyze_scan_file(
         cal_meta=cal_meta,
         cal_missing=cal_missing,
         qc_report=qc_report,
-        min_gates=min_gates,
+        min_gates_zdr=min_gates_zdr,
+        min_gates_res_hv=min_gates_res_hv,
+        min_gates_sc=min_gates_sc,
     )
 
 
@@ -629,9 +654,18 @@ def _finite_median(values) -> float | None:
     return float(np.median(arr))
 
 
+def _finite_min_max(values) -> tuple[float | None, float | None]:
+    arr = [float(v) for v in values if v is not None and math.isfinite(float(v))]
+    if not arr:
+        return None, None
+    return float(min(arr)), float(max(arr))
+
+
 def summarize_day(per_scan: list[dict], *, with_qc: bool = False) -> dict:
     """Aggregate per-scan records into daily medians, flags, and ducting window."""
     ok_scans = [s for s in per_scan if s.get("ok", True)]
+    non_duct_scans = [s for s in ok_scans if s.get("sector_ap_triggered") is False]
+    duct_scans = [s for s in ok_scans if s.get("sector_ap_triggered") is True]
 
     med_zdr_light = _finite_median(s.get("zdr_median_light_rain") for s in ok_scans)
     med_zdr_res = _finite_median(s.get("zdr_residual_dbz_dbzv") for s in ok_scans)
@@ -647,9 +681,33 @@ def summarize_day(per_scan: list[dict], *, with_qc: bool = False) -> dict:
     med_sector_sqi = _finite_median(
         s.get("sector_ap_median_sqi_05deg") for s in ok_scans
     )
-    med_removed_total = (
-        _finite_median(s.get("removed_total") for s in ok_scans) if with_qc else None
-    )
+    med_noise_h = _finite_median(s.get("noise_h") for s in ok_scans)
+    med_noise_v = _finite_median(s.get("noise_v") for s in ok_scans)
+    rc_h_min, rc_h_max = _finite_min_max(s.get("rspradconst_h") for s in ok_scans)
+    rc_v_min, rc_v_max = _finite_min_max(s.get("rspradconst_v") for s in ok_scans)
+
+    if with_qc:
+        non_duct_qc = [
+            s
+            for s in non_duct_scans
+            if s.get("removed_total") is not None
+            and math.isfinite(float(s["removed_total"]))
+        ]
+        duct_qc = [
+            s
+            for s in duct_scans
+            if s.get("removed_total") is not None
+            and math.isfinite(float(s["removed_total"]))
+        ]
+        med_removed_total = _finite_median(s.get("removed_total") for s in ok_scans)
+        med_removed_non_duct = _finite_median(s["removed_total"] for s in non_duct_qc)
+        med_removed_duct = _finite_median(s["removed_total"] for s in duct_qc)
+    else:
+        non_duct_qc = []
+        duct_qc = []
+        med_removed_total = None
+        med_removed_non_duct = None
+        med_removed_duct = None
 
     constants_available = any(
         s.get(k) is not None
@@ -679,17 +737,65 @@ def summarize_day(per_scan: list[dict], *, with_qc: bool = False) -> dict:
     )
 
     removal_spike_scans: list[dict] = []
-    if with_qc and med_removed_total is not None and med_removed_total > 0.0:
-        threshold_val = REMOVAL_SPIKE_MULTIPLIER * med_removed_total
+    if with_qc and med_removed_total is not None:
+        has_non_duct_baseline = (
+            len(non_duct_qc) >= MIN_REGIME_SCANS
+            and med_removed_non_duct is not None
+            and med_removed_non_duct > 0.0
+        )
+        has_duct_baseline = (
+            len(duct_qc) >= MIN_REGIME_SCANS
+            and med_removed_duct is not None
+            and med_removed_duct > 0.0
+        )
+        non_duct_thresh = (
+            REMOVAL_SPIKE_MULTIPLIER * med_removed_non_duct
+            if has_non_duct_baseline
+            else None
+        )
+        duct_thresh = (
+            REMOVAL_SPIKE_MULTIPLIER * med_removed_duct
+            if has_duct_baseline
+            else None
+        )
         for s in ok_scans:
             rt = s.get("removed_total")
-            if rt is not None and float(rt) > threshold_val:
+            if rt is None or not math.isfinite(float(rt)):
+                continue
+            rt_val = float(rt)
+            is_non_duct = s.get("sector_ap_triggered") is False
+            is_duct = s.get("sector_ap_triggered") is True
+
+            regime: str | None = None
+            regime_median: float | None = None
+            ratio: float | None = None
+
+            if is_non_duct and non_duct_thresh is not None and rt_val > non_duct_thresh:
+                regime = "non_ducting"
+                regime_median = med_removed_non_duct
+                ratio = round(rt_val / med_removed_non_duct, 3)
+            elif is_duct and duct_thresh is not None and rt_val > duct_thresh:
+                regime = "ducting"
+                regime_median = med_removed_duct
+                ratio = round(rt_val / med_removed_duct, 3)
+            elif rt_val > REMOVAL_HARD_CEILING:
+                regime = "hard_ceiling"
+                if is_non_duct and has_non_duct_baseline:
+                    regime_median = med_removed_non_duct
+                    ratio = round(rt_val / med_removed_non_duct, 3)
+                elif is_duct and has_duct_baseline:
+                    regime_median = med_removed_duct
+                    ratio = round(rt_val / med_removed_duct, 3)
+
+            if regime is not None:
                 removal_spike_scans.append(
                     {
                         "file": s.get("file"),
                         "time": s.get("time"),
                         "removed_total": int(rt),
-                        "ratio_to_day_median": round(float(rt) / med_removed_total, 3),
+                        "regime": regime,
+                        "regime_median": regime_median,
+                        "ratio_to_regime_median": ratio,
                     }
                 )
         flag_removal_spike: bool | None = len(removal_spike_scans) > 0
@@ -724,12 +830,14 @@ def summarize_day(per_scan: list[dict], *, with_qc: bool = False) -> dict:
                 "classification": "qc_removal_anomaly",
                 "value": len(removal_spike_scans),
                 "threshold": REMOVAL_SPIKE_MULTIPLIER,
+                "hard_ceiling": REMOVAL_HARD_CEILING,
+                "min_regime_scans": MIN_REGIME_SCANS,
                 "scans": removal_spike_scans,
                 "definition": FLAG_DEFINITIONS["flag_removal_spike"],
             }
         )
 
-    triggered_scans = [s for s in ok_scans if s.get("sector_ap_triggered") is True]
+    triggered_scans = duct_scans
     ducting_hours = sorted(
         {int(s["utc_hour"]) for s in triggered_scans if s.get("utc_hour") is not None}
     )
@@ -745,6 +853,16 @@ def summarize_day(per_scan: list[dict], *, with_qc: bool = False) -> dict:
             "self_consistency_kdp_residual": med_sc_kdp_res,
             "sector_ap_median_sqi_05deg": med_sector_sqi,
             "removed_total": med_removed_total,
+            "removed_total_non_duct": med_removed_non_duct,
+            "removed_total_duct": med_removed_duct,
+            "noise_h": med_noise_h,
+            "noise_v": med_noise_v,
+        },
+        "header_constants": {
+            "rspradconst_h_min": rc_h_min,
+            "rspradconst_h_max": rc_h_max,
+            "rspradconst_v_min": rc_v_min,
+            "rspradconst_v_max": rc_v_max,
         },
         "calibration_constants_available": constants_available,
         "calibration_status_note": cal_note,
@@ -880,7 +998,9 @@ def format_summary_table(report: dict) -> str:
     )
     if report["with_qc"]:
         lines.append(
-            f"  QC removed_total median   : {_fmt_num(med['removed_total'], '.0f')}"
+            f"  QC removed_total median   : {_fmt_num(med['removed_total'], '.0f')} "
+            f"(non-duct={_fmt_num(med['removed_total_non_duct'], '.0f')}, "
+            f"duct={_fmt_num(med['removed_total_duct'], '.0f')})"
         )
 
     lines.append(f"Header constants note: {daily['calibration_status_note']}")
@@ -895,11 +1015,19 @@ def format_summary_table(report: dict) -> str:
         state_txt = "TRIGGERED" if state is True else ("OK" if state is False else "N/A")
         lines.append(f"  {key:<22} [{state_txt:<9}] {daily['flag_definitions'][key]}")
     if daily["removal_spike_scans"]:
-        spike_names = ", ".join(
-            f"{x['time']} ({x['removed_total']}, {x['ratio_to_day_median']}x)"
-            for x in daily["removal_spike_scans"]
-        )
-        lines.append(f"  removal_spike_scans    : {spike_names}")
+        spike_parts = []
+        for x in daily["removal_spike_scans"]:
+            if x["ratio_to_regime_median"] is not None:
+                spike_parts.append(
+                    f"{x['time']} ({x['removed_total']}, {x['regime']}, "
+                    f"{x['ratio_to_regime_median']}x)"
+                )
+            else:
+                spike_parts.append(
+                    f"{x['time']} ({x['removed_total']}, {x['regime']}, "
+                    f">{REMOVAL_HARD_CEILING:,})"
+                )
+        lines.append(f"  removal_spike_scans    : {', '.join(spike_parts)}")
     return "\n".join(lines)
 
 
@@ -968,8 +1096,8 @@ def _make_synthetic_sweep(
     """Build one synthetic polar sweep + aligned companions (SQI/RhoHV/ZDR/dBZv/KDP).
 
     Layout (azimuth 0..179 deg, slant range 0..40 km, beam height < 0.6 km at 0.5 deg):
-    - Azimuth 10..29, range bins 10..29 (400 gates): light rain (22.5 dBZ, RhoHV 0.99)
-    - Azimuth 35..54, range bins 10..29 (400 gates): moderate rain (40.0 dBZ, RhoHV 0.99)
+    - Azimuth 5..34, range bins 10..49 (1200 gates >= MIN_GATES_LIGHT_RAIN_ZDR): light rain (22.5 dBZ, RhoHV 0.99)
+    - Azimuth 40..64, range bins 10..34 (625 gates >= MIN_GATES_SC): moderate rain (40.0 dBZ, RhoHV 0.99)
     - Azimuth 75..175: sea-AP sector with configurable SQI (normal ~0.62, ducting ~0.19)
     """
     shape = (n_az, n_rng)
@@ -984,25 +1112,25 @@ def _make_synthetic_sweep(
     dbzv = dbz - zdr
     kdp = np.full(shape, 0.0, dtype=float)
 
-    # Light rain patch: true dBZ = 22.5, true ZDR = 0.25 dB
+    # Light rain patch (30 x 40 = 1200 gates): true dBZ = 22.5, true ZDR = 0.25 dB
     dbz_lr_true = 22.5
     zdr_lr_true = 0.25
-    dbz[10:30, 10:30] = dbz_lr_true + zh_bias_db
-    rho[10:30, 10:30] = 0.99
-    sqi[10:30, 10:30] = 0.92
-    dbzv[10:30, 10:30] = dbz[10:30, 10:30] - zdr_lr_true
-    zdr[10:30, 10:30] = zdr_lr_true + zdr_bias_db
+    dbz[5:35, 10:50] = dbz_lr_true + zh_bias_db
+    rho[5:35, 10:50] = 0.99
+    sqi[5:35, 10:50] = 0.92
+    dbzv[5:35, 10:50] = dbz[5:35, 10:50] - zdr_lr_true
+    zdr[5:35, 10:50] = zdr_lr_true + zdr_bias_db
 
-    # Moderate rain patch: true dBZ = 40.0, ZDR on empirical curve, KDP on self-consistency curve
+    # Moderate rain patch (25 x 25 = 625 gates): true dBZ = 40.0, ZDR on empirical curve, KDP on self-consistency curve
     dbz_mr_true = 40.0
     zdr_mr_true = float(expected_zdr_from_zh(dbz_mr_true))
     kdp_mr_true = float(expected_kdp_from_zh_zdr(dbz_mr_true, zdr_mr_true))
-    dbz[35:55, 10:30] = dbz_mr_true + zh_bias_db
-    rho[35:55, 10:30] = 0.99
-    sqi[35:55, 10:30] = 0.95
-    dbzv[35:55, 10:30] = dbz[35:55, 10:30] - zdr_mr_true
-    zdr[35:55, 10:30] = zdr_mr_true + zdr_bias_db
-    kdp[35:55, 10:30] = kdp_mr_true
+    dbz[40:65, 10:35] = dbz_mr_true + zh_bias_db
+    rho[40:65, 10:35] = 0.99
+    sqi[40:65, 10:35] = 0.95
+    dbzv[40:65, 10:35] = dbz[40:65, 10:35] - zdr_mr_true
+    zdr[40:65, 10:35] = zdr_mr_true + zdr_bias_db
+    kdp[40:65, 10:35] = kdp_mr_true
 
     # Sea-AP sector (azimuth 75..175 deg)
     sqi[75:176, :] = in_sector_sqi

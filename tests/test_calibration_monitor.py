@@ -185,12 +185,16 @@ def test_light_rain_zdr_median_selector_strict():
         "RhoHV": [_make_slice(rho, elevation=1.5, range_step_km=1.0, field_name="RhoHV")],
         "ZDR": [_make_slice(zdr, elevation=1.5, range_step_km=1.0, field_name="ZDR")],
     }
-    res = cal_monitor.compute_light_rain_metrics([sl], comps, radar_alt_km=0.0)
+    res = cal_monitor.compute_light_rain_metrics(
+        [sl], comps, radar_alt_km=0.0, min_gates_zdr=100
+    )
     assert res["zdr_light_rain_n_gates"] == 120
     assert math.isclose(res["zdr_median_light_rain"], float(np.median(valid_zdr)), abs_tol=1e-12)
 
-    # Fewer than 100 gates must return None.
-    res_small = cal_monitor.compute_light_rain_metrics([sl], comps, radar_alt_km=0.0, min_gates=150)
+    # Fewer than min_gates_zdr gates must return None while preserving n_gates.
+    res_small = cal_monitor.compute_light_rain_metrics(
+        [sl], comps, radar_alt_km=0.0, min_gates_zdr=150
+    )
     assert res_small["zdr_median_light_rain"] is None
     assert res_small["zdr_light_rain_n_gates"] == 120
 
@@ -225,7 +229,7 @@ def test_light_rain_zdr_residual_zero_and_shift_sign():
 
 def test_self_consistency_residual_on_curve_and_shift():
     """Moderate-rain gates on the published relation give ~0 residual; +0.3 ZDR shifts it +0.3."""
-    shape = (20, 20)  # 400 gates, all < 10 km slant -> height < 0.2 km at 0.5 deg
+    shape = (25, 25)  # 625 gates (>= MIN_GATES_SC=500), all < 12.5 km slant -> height < 0.2 km at 0.5 deg
     dbz = np.linspace(36.0, 44.0, shape[0] * shape[1]).reshape(shape)
     rho = np.full(shape, 0.99, dtype=float)
     zdr_curve = cal_monitor.expected_zdr_from_zh(dbz)
@@ -238,8 +242,8 @@ def test_self_consistency_residual_on_curve_and_shift():
         "KDP": [_make_slice(kdp_curve, elevation=0.5, range_step_km=0.5, field_name="KDP")],
     }
     out_on = cal_monitor.compute_self_consistency_metrics([sl], comps_on)
-    assert out_on["self_consistency_n_gates"] == 400
-    assert out_on["self_consistency_kdp_n_gates"] == 400
+    assert out_on["self_consistency_n_gates"] == 625
+    assert out_on["self_consistency_kdp_n_gates"] == 625
     assert math.isclose(out_on["self_consistency_zdr_residual_db"], 0.0, abs_tol=1e-10)
     assert math.isclose(out_on["self_consistency_z_residual_db"], 0.0, abs_tol=1e-10)
     assert math.isclose(out_on["self_consistency_kdp_residual"], 0.0, abs_tol=1e-10)
@@ -290,51 +294,85 @@ def test_sector_ap_curve_ducting_vs_normal():
     assert math.isclose(res_norm["sector_ap_median_sqi_05deg"], 0.60, abs_tol=1e-12)
 
 
-def test_daily_flags_zdr_consistency_and_removal_spike():
-    """Flags fire at 0.25 dB (not 0.10 dB) and at 2.5x removal spike (not 1.5x)."""
-    def _rec(idx, hour, res_hv, sc_z, triggered, removed):
-        return {
-            "file": f"20261208{hour:02d}{idx:02d}0000dBZ.vol.nc4",
-            "time": f"2026-12-08 {hour:02d}:{idx:02d}:00 UTC",
-            "date": "2026-12-08",
-            "utc_hour": hour,
-            "ok": True,
-            "rspradconst_h": None,
-            "rspradconst_v": None,
-            "noise_h": None,
-            "noise_v": None,
-            "zdr_median_light_rain": 0.30,
-            "zdr_residual_dbz_dbzv": res_hv,
-            "self_consistency_zdr_residual_db": 0.05,
-            "self_consistency_z_residual_db": sc_z,
-            "self_consistency_kdp_residual": 0.0,
-            "sector_ap_median_sqi_05deg": 0.20 if triggered else 0.62,
-            "sector_ap_triggered": triggered,
-            "removed_total": removed,
-        }
+def _make_daily_rec(
+    minute,
+    hour,
+    res_hv,
+    sc_z,
+    triggered,
+    removed,
+    *,
+    rc_h=None,
+    rc_v=None,
+    noise_h=None,
+    noise_v=None,
+):
+    return {
+        "file": f"20261208{hour:02d}{minute:02d}0000dBZ.vol.nc4",
+        "time": f"2026-12-08 {hour:02d}:{minute:02d}:00 UTC",
+        "date": "2026-12-08",
+        "utc_hour": hour,
+        "ok": True,
+        "rspradconst_h": rc_h,
+        "rspradconst_v": rc_v,
+        "noise_h": noise_h,
+        "noise_v": noise_v,
+        "zdr_median_light_rain": 0.30,
+        "zdr_residual_dbz_dbzv": res_hv,
+        "self_consistency_zdr_residual_db": 0.05,
+        "self_consistency_z_residual_db": sc_z,
+        "self_consistency_kdp_residual": 0.0,
+        "sector_ap_median_sqi_05deg": 0.20 if triggered else 0.62,
+        "sector_ap_triggered": triggered,
+        "removed_total": removed,
+    }
 
-    # Case A: ZDR residual 0.25 (>0.2) fires; removal spike 2.5x (>2.0x median=1000) fires.
+
+def test_daily_flags_zdr_consistency_and_removal_spike():
+    """Flags fire at 0.25 dB (not 0.10 dB) and at 2.5x regime removal spike (not 1.5x)."""
+    # Case A: ZDR residual 0.25 (>0.2) fires; non-ducting regime (n=6 >= MIN_REGIME_SCANS)
+    # has median 1000 and one 2500 scan (2.5x > 2.0x) -> fires with regime="non_ducting".
     day_fire = [
-        _rec(0, 7, 0.25, 0.4, False, 1000),
-        _rec(10, 10, 0.25, 0.4, True, 1000),
-        _rec(20, 11, 0.25, 0.4, True, 2500),  # 2.5x median (1000) -> spike!
+        _make_daily_rec(0, 7, 0.25, 0.4, False, 1000),
+        _make_daily_rec(10, 7, 0.25, 0.4, False, 1000),
+        _make_daily_rec(20, 7, 0.25, 0.4, False, 1000),
+        _make_daily_rec(30, 7, 0.25, 0.4, False, 1000),
+        _make_daily_rec(40, 7, 0.25, 0.4, False, 1000),
+        _make_daily_rec(50, 7, 0.25, 0.4, False, 2500),  # 2.5x non-ducting median (1000) -> spike!
+        _make_daily_rec(10, 10, 0.25, 0.4, True, 3000),  # ducting regime has n=2 < 6, < 1.8M
+        _make_daily_rec(20, 11, 0.25, 0.4, True, 3100),
     ]
     summary_fire = cal_monitor.summarize_day(day_fire, with_qc=True)
     assert summary_fire["flag_zdr_consistency"] is True
     assert summary_fire["flag_z_consistency"] is False
     assert summary_fire["flag_removal_spike"] is True
     assert len(summary_fire["removal_spike_scans"]) == 1
-    assert summary_fire["removal_spike_scans"][0]["removed_total"] == 2500
+    spike = summary_fire["removal_spike_scans"][0]
+    assert set(spike.keys()) == {
+        "file",
+        "time",
+        "removed_total",
+        "regime",
+        "regime_median",
+        "ratio_to_regime_median",
+    }
+    assert spike["removed_total"] == 2500
+    assert spike["regime"] == "non_ducting"
+    assert math.isclose(spike["regime_median"], 1000.0, abs_tol=1e-9)
+    assert math.isclose(spike["ratio_to_regime_median"], 2.5, abs_tol=1e-9)
     assert summary_fire["ducting_hours"] == [10, 11]
     assert summary_fire["first_triggered"] == "2026-12-08 10:10:00 UTC"
     assert summary_fire["last_triggered"] == "2026-12-08 11:20:00 UTC"
     assert summary_fire["calibration_constants_available"] is False
 
-    # Case B: ZDR residual 0.10 (<=0.2) does NOT fire; 1.5x scan does NOT fire removal spike.
+    # Case B: ZDR residual 0.10 (<=0.2) does NOT fire; 1.5x scan in n=6 regime does NOT fire.
     day_ok = [
-        _rec(0, 7, 0.10, 1.3, False, 1000),
-        _rec(10, 8, 0.10, 1.3, False, 1000),
-        _rec(20, 9, 0.10, 1.3, False, 1500),  # 1.5x median (1000) -> NOT a spike
+        _make_daily_rec(0, 7, 0.10, 1.3, False, 1000),
+        _make_daily_rec(10, 7, 0.10, 1.3, False, 1000),
+        _make_daily_rec(20, 7, 0.10, 1.3, False, 1000),
+        _make_daily_rec(30, 8, 0.10, 1.3, False, 1000),
+        _make_daily_rec(40, 8, 0.10, 1.3, False, 1000),
+        _make_daily_rec(20, 9, 0.10, 1.3, False, 1500),  # 1.5x median (1000) -> NOT a spike
     ]
     summary_ok = cal_monitor.summarize_day(day_ok, with_qc=True)
     assert summary_ok["flag_zdr_consistency"] is False
@@ -349,6 +387,9 @@ def test_daily_flags_zdr_consistency_and_removal_spike():
     summary_no_qc = cal_monitor.summarize_day(day_fire, with_qc=False)
     assert summary_no_qc["flag_removal_spike"] is None
     assert summary_no_qc["removal_spike_scans"] == []
+    assert summary_no_qc["medians"]["removed_total"] is None
+    assert summary_no_qc["medians"]["removed_total_non_duct"] is None
+    assert summary_no_qc["medians"]["removed_total_duct"] is None
 
 
 def test_companion_loader_generalised_fields_and_default_unchanged():
@@ -408,6 +449,236 @@ def test_companion_loader_generalised_fields_and_default_unchanged():
             sys.modules["radar_products.source"] = orig_source
 
 
+def test_removal_spike_mixed_normal_and_ducting_day_no_false_positives():
+    """Mixed normal+ducting day flags 0 scans when ducting max < 2x ducting median.
+
+    Also verifies daily.medians (removed_total, removed_total_non_duct,
+    removed_total_duct, noise_h, noise_v) and daily.header_constants min/max.
+    """
+    non_duct_vals = [270_000, 280_000, 285_000, 290_000, 290_000, 295_000, 300_000, 310_000, 320_000, 415_000]
+    duct_vals = [620_000, 680_000, 720_000, 744_000, 744_000, 810_000, 950_000, 1_105_000]
+    scans = []
+    for i, val in enumerate(non_duct_vals):
+        scans.append(
+            _make_daily_rec(
+                i * 5,
+                7,
+                -0.10,
+                0.2,
+                False,
+                val,
+                rc_h=70.901,
+                rc_v=70.859,
+                noise_h=-44.90 + 0.01 * i,
+                noise_v=-44.55 + 0.01 * i,
+            )
+        )
+    for i, val in enumerate(duct_vals):
+        scans.append(
+            _make_daily_rec(
+                i * 5,
+                11,
+                -0.10,
+                0.2,
+                True,
+                val,
+                rc_h=70.905 if i == 0 else 70.901,
+                rc_v=70.855 if i == 0 else 70.859,
+                noise_h=-44.40,
+                noise_v=-44.20,
+            )
+        )
+
+    summary = cal_monitor.summarize_day(scans, with_qc=True)
+    assert summary["flag_removal_spike"] is False
+    assert summary["removal_spike_scans"] == []
+    med = summary["medians"]
+    assert math.isclose(med["removed_total_non_duct"], float(np.median(non_duct_vals)), abs_tol=1e-9)
+    assert math.isclose(med["removed_total_duct"], float(np.median(duct_vals)), abs_tol=1e-9)
+    assert math.isclose(med["removed_total"], float(np.median(non_duct_vals + duct_vals)), abs_tol=1e-9)
+    assert med["noise_h"] is not None
+    assert med["noise_v"] is not None
+    hc = summary["header_constants"]
+    assert math.isclose(hc["rspradconst_h_min"], 70.901, abs_tol=1e-9)
+    assert math.isclose(hc["rspradconst_h_max"], 70.905, abs_tol=1e-9)
+    assert math.isclose(hc["rspradconst_v_min"], 70.855, abs_tol=1e-9)
+    assert math.isclose(hc["rspradconst_v_max"], 70.859, abs_tol=1e-9)
+
+
+def test_removal_spike_injected_non_ducting_spike():
+    """Injected non-ducting scan > 2x non-ducting median flags with regime='non_ducting'."""
+    non_duct_vals = [285_000, 290_000, 290_000, 290_000, 290_000, 295_000, 620_000]  # med=290k, 2x=580k
+    duct_vals = [700_000, 720_000, 744_000, 744_000, 760_000, 800_000, 1_100_000]  # med=744k, max<2x
+    scans = [
+        _make_daily_rec(i * 5, 7, -0.10, 0.2, False, v) for i, v in enumerate(non_duct_vals)
+    ] + [
+        _make_daily_rec(i * 5, 11, -0.10, 0.2, True, v) for i, v in enumerate(duct_vals)
+    ]
+
+    summary = cal_monitor.summarize_day(scans, with_qc=True)
+    assert summary["flag_removal_spike"] is True
+    assert len(summary["removal_spike_scans"]) == 1
+    entry = summary["removal_spike_scans"][0]
+    assert set(entry.keys()) == {
+        "file",
+        "time",
+        "removed_total",
+        "regime",
+        "regime_median",
+        "ratio_to_regime_median",
+    }
+    assert entry["removed_total"] == 620_000
+    assert entry["regime"] == "non_ducting"
+    assert math.isclose(entry["regime_median"], 290_000.0, abs_tol=1e-9)
+    assert math.isclose(entry["ratio_to_regime_median"], round(620_000 / 290_000, 3), abs_tol=1e-9)
+
+
+def test_removal_spike_injected_ducting_spike():
+    """Injected ducting scan > 2x ducting median flags with regime='ducting'."""
+    non_duct_vals = [280_000, 285_000, 290_000, 290_000, 295_000, 300_000, 410_000]  # med=290k, max<2x
+    duct_vals = [720_000, 740_000, 744_000, 744_000, 744_000, 760_000, 1_550_000]  # med=744k, 2x=1.488M
+    scans = [
+        _make_daily_rec(i * 5, 7, -0.10, 0.2, False, v) for i, v in enumerate(non_duct_vals)
+    ] + [
+        _make_daily_rec(i * 5, 11, -0.10, 0.2, True, v) for i, v in enumerate(duct_vals)
+    ]
+
+    summary = cal_monitor.summarize_day(scans, with_qc=True)
+    assert summary["flag_removal_spike"] is True
+    assert len(summary["removal_spike_scans"]) == 1
+    entry = summary["removal_spike_scans"][0]
+    assert set(entry.keys()) == {
+        "file",
+        "time",
+        "removed_total",
+        "regime",
+        "regime_median",
+        "ratio_to_regime_median",
+    }
+    assert entry["removed_total"] == 1_550_000
+    assert entry["regime"] == "ducting"
+    assert math.isclose(entry["regime_median"], 744_000.0, abs_tol=1e-9)
+    assert math.isclose(entry["ratio_to_regime_median"], round(1_550_000 / 744_000, 3), abs_tol=1e-9)
+
+
+def test_removal_spike_hard_ceiling_below_min_regime_scans():
+    """Hard ceiling (>1.8M) flags with regime='hard_ceiling' even when both regimes have <6 scans."""
+    # Exact 1,800,000 is NOT > hard ceiling; 1,850,000 IS > hard ceiling.
+    scans_at_boundary = [
+        _make_daily_rec(0, 7, -0.10, 0.2, False, 280_000),
+        _make_daily_rec(10, 7, -0.10, 0.2, False, 290_000),
+        _make_daily_rec(20, 11, -0.10, 0.2, True, 1_800_000),
+    ]
+    summary_bound = cal_monitor.summarize_day(scans_at_boundary, with_qc=True)
+    assert summary_bound["flag_removal_spike"] is False
+    assert summary_bound["removal_spike_scans"] == []
+
+    scans_over = [
+        _make_daily_rec(0, 7, -0.10, 0.2, False, 280_000),
+        _make_daily_rec(10, 7, -0.10, 0.2, False, 290_000),
+        _make_daily_rec(20, 11, -0.10, 0.2, True, 1_850_000),
+    ]
+    report_over = cal_monitor.build_report(scans_over, with_qc=True)
+    summary_over = report_over["daily"]
+    assert summary_over["flag_removal_spike"] is True
+    assert len(summary_over["removal_spike_scans"]) == 1
+    entry = summary_over["removal_spike_scans"][0]
+    assert set(entry.keys()) == {
+        "file",
+        "time",
+        "removed_total",
+        "regime",
+        "regime_median",
+        "ratio_to_regime_median",
+    }
+    assert entry["removed_total"] == 1_850_000
+    assert entry["regime"] == "hard_ceiling"
+    assert entry["regime_median"] is None
+    assert entry["ratio_to_regime_median"] is None
+    # Summary table formatting must succeed cleanly without ratio_to_day_median.
+    table = cal_monitor.format_summary_table(report_over)
+    assert "hard_ceiling" in table
+
+
+def test_metric_specific_min_gates_thresholds():
+    """Default min_gates filters thin ZDR_lr (n=500) and SC_ZDR (n=250) while keeping ResHV (n=150)."""
+    assert cal_monitor.MIN_GATES_RES_HV == 100
+    assert cal_monitor.MIN_GATES_LIGHT_RAIN_ZDR == 1000
+    assert cal_monitor.MIN_GATES_SC == 500
+
+    # Light-rain n=500 (< 1000): ZDR_lr -> None, ResHV -> value (since 500 >= 100).
+    shape_lr500 = (25, 20)  # 500 gates
+    dbz_lr = np.full(shape_lr500, 22.5, dtype=float)
+    rho_lr = np.full(shape_lr500, 0.99, dtype=float)
+    zdr_lr = np.full(shape_lr500, 0.30, dtype=float)
+    dbzv_lr = dbz_lr - 0.10  # dBZ - dBZv - ZDR = 0.10 - 0.30 = -0.20
+    sl_lr500 = _make_slice(dbz_lr, elevation=0.5, range_step_km=0.5)
+    comps_lr500 = {
+        "RhoHV": [_make_slice(rho_lr, elevation=0.5, range_step_km=0.5, field_name="RhoHV")],
+        "ZDR": [_make_slice(zdr_lr, elevation=0.5, range_step_km=0.5, field_name="ZDR")],
+        "dBZv": [_make_slice(dbzv_lr, elevation=0.5, range_step_km=0.5, field_name="dBZv")],
+    }
+    out_lr500 = cal_monitor.compute_light_rain_metrics([sl_lr500], comps_lr500)
+    assert out_lr500["zdr_light_rain_n_gates"] == 500
+    assert out_lr500["zdr_median_light_rain"] is None
+    assert out_lr500["zdr_residual_dbz_dbzv_n_gates"] == 500
+    assert math.isclose(out_lr500["zdr_residual_dbz_dbzv"], -0.20, abs_tol=1e-12)
+
+    # Light-rain n=150 (>= 100, < 1000): ResHV still computed, ZDR_lr -> None.
+    shape_lr150 = (15, 10)
+    dbz_150 = np.full(shape_lr150, 22.5, dtype=float)
+    rho_150 = np.full(shape_lr150, 0.99, dtype=float)
+    zdr_150 = np.full(shape_lr150, 0.25, dtype=float)
+    dbzv_150 = dbz_150 - 0.25
+    sl_lr150 = _make_slice(dbz_150, elevation=0.5, range_step_km=0.5)
+    comps_lr150 = {
+        "RhoHV": [_make_slice(rho_150, elevation=0.5, range_step_km=0.5, field_name="RhoHV")],
+        "ZDR": [_make_slice(zdr_150, elevation=0.5, range_step_km=0.5, field_name="ZDR")],
+        "dBZv": [_make_slice(dbzv_150, elevation=0.5, range_step_km=0.5, field_name="dBZv")],
+    }
+    out_lr150 = cal_monitor.compute_light_rain_metrics([sl_lr150], comps_lr150)
+    assert out_lr150["zdr_light_rain_n_gates"] == 150
+    assert out_lr150["zdr_median_light_rain"] is None
+    assert out_lr150["zdr_residual_dbz_dbzv_n_gates"] == 150
+    assert math.isclose(out_lr150["zdr_residual_dbz_dbzv"], 0.0, abs_tol=1e-12)
+
+    # Light-rain n=1000 (exact threshold): both ZDR_lr and ResHV computed.
+    shape_lr1000 = (40, 25)
+    dbz_1000 = np.full(shape_lr1000, 22.5, dtype=float)
+    rho_1000 = np.full(shape_lr1000, 0.99, dtype=float)
+    zdr_1000 = np.full(shape_lr1000, 0.45, dtype=float)
+    dbzv_1000 = dbz_1000 - 0.45
+    sl_lr1000 = _make_slice(dbz_1000, elevation=0.5, range_step_km=0.5)
+    comps_lr1000 = {
+        "RhoHV": [_make_slice(rho_1000, elevation=0.5, range_step_km=0.5, field_name="RhoHV")],
+        "ZDR": [_make_slice(zdr_1000, elevation=0.5, range_step_km=0.5, field_name="ZDR")],
+        "dBZv": [_make_slice(dbzv_1000, elevation=0.5, range_step_km=0.5, field_name="dBZv")],
+    }
+    out_lr1000 = cal_monitor.compute_light_rain_metrics([sl_lr1000], comps_lr1000)
+    assert out_lr1000["zdr_light_rain_n_gates"] == 1000
+    assert math.isclose(out_lr1000["zdr_median_light_rain"], 0.45, abs_tol=1e-12)
+    assert math.isclose(out_lr1000["zdr_residual_dbz_dbzv"], 0.0, abs_tol=1e-12)
+
+    # Moderate-rain n=250 (< 500): SC_ZDR, SC_Z, SC_KDP all -> None while n_gates preserved.
+    shape_sc250 = (25, 10)
+    dbz_sc = np.full(shape_sc250, 40.0, dtype=float)
+    rho_sc = np.full(shape_sc250, 0.99, dtype=float)
+    zdr_sc = cal_monitor.expected_zdr_from_zh(dbz_sc)
+    kdp_sc = cal_monitor.expected_kdp_from_zh_zdr(dbz_sc, zdr_sc)
+    sl_sc250 = _make_slice(dbz_sc, elevation=0.5, range_step_km=0.5)
+    comps_sc250 = {
+        "RhoHV": [_make_slice(rho_sc, elevation=0.5, range_step_km=0.5, field_name="RhoHV")],
+        "ZDR": [_make_slice(zdr_sc, elevation=0.5, range_step_km=0.5, field_name="ZDR")],
+        "KDP": [_make_slice(kdp_sc, elevation=0.5, range_step_km=0.5, field_name="KDP")],
+    }
+    out_sc250 = cal_monitor.compute_self_consistency_metrics([sl_sc250], comps_sc250)
+    assert out_sc250["self_consistency_n_gates"] == 250
+    assert out_sc250["self_consistency_kdp_n_gates"] == 250
+    assert out_sc250["self_consistency_zdr_residual_db"] is None
+    assert out_sc250["self_consistency_z_residual_db"] is None
+    assert out_sc250["self_consistency_kdp_residual"] is None
+
+
 ALL_TESTS = (
     test_extract_calibration_metadata_stubbed_constants,
     test_extract_calibration_metadata_rainbow_real_attr_names,
@@ -418,6 +689,11 @@ ALL_TESTS = (
     test_sector_ap_curve_ducting_vs_normal,
     test_daily_flags_zdr_consistency_and_removal_spike,
     test_companion_loader_generalised_fields_and_default_unchanged,
+    test_removal_spike_mixed_normal_and_ducting_day_no_false_positives,
+    test_removal_spike_injected_non_ducting_spike,
+    test_removal_spike_injected_ducting_spike,
+    test_removal_spike_hard_ceiling_below_min_regime_scans,
+    test_metric_specific_min_gates_thresholds,
 )
 
 
