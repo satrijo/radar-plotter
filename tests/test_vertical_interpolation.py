@@ -228,6 +228,138 @@ def test_single_finite_gate_in_one_sweep_is_not_broken_bracket():
     assert not np.any(cappi["coverage_flag"] == COVERAGE_FLAG_QC_BROKEN_BRACKET)
 
 
+def test_wide_bracket_gap_is_not_interpolated():
+    # Regression for the 9 Dec 2026 07:30 UTC sea-spike phantom: a strong
+    # gate at the lowest beam (75.9 dBZ at 0.22 km) and a noise gate at the
+    # top beam (-11.12 dBZ at 6.71 km), nothing in between -- 10 elevation
+    # steps apart. Interpolating across that gap produced a phantom
+    # 74.95 dBZ at 1.5 km. With the bracket guard the cell must stay
+    # unbracketed; without the guard the old (phantom) behaviour is
+    # reproduced, documenting what the guard prevents.
+    heights = np.array([[[0.22]], [[0.47]], [[0.75]], [[1.09]], [[1.49]],
+                        [[1.99]], [[2.6]], [[3.3]], [[4.12]], [[5.11]],
+                        [[6.71]]])
+    sampled = np.array([[[75.9]], [[np.nan]], [[np.nan]], [[np.nan]],
+                        [[np.nan]], [[np.nan]], [[np.nan]], [[np.nan]],
+                        [[np.nan]], [[np.nan]], [[-11.12]]])
+    value, fallback, bracketed = vertical_interpolate_to_height(
+        sampled, heights, 1.5, field_name="dBZ",
+        fallback_mode="below_only", return_provenance=True,
+        max_bracket_gap_steps=2)
+    assert not np.isfinite(value[0, 0])
+    assert not bracketed[0, 0]
+    assert not fallback[0, 0]
+    # No guard: the phantom returns (documents the bug being fixed).
+    value_old, _, bracketed_old = vertical_interpolate_to_height(
+        sampled, heights, 1.5, field_name="dBZ",
+        fallback_mode="below_only", return_provenance=True)
+    assert bracketed_old[0, 0]
+    assert np.isclose(value_old[0, 0], 74.95, atol=0.05)
+
+
+def test_bracket_gap_of_two_steps_still_interpolates():
+    # One intermediate elevation missing/null is tolerated: the bracket
+    # spans 2 steps (lower at step 0, upper at step 2).
+    heights = np.array([[[1.0]], [[2.0]], [[3.0]]])
+    sampled = np.array([[[0.0]], [[np.nan]], [[10.0]]])
+    value, fallback, bracketed = vertical_interpolate_to_height(
+        sampled, heights, 2.0, field_name="dBZ",
+        fallback_mode="below_only", return_provenance=True,
+        max_bracket_gap_steps=2)
+    assert bracketed[0, 0]
+    expected = 10.0 * np.log10((1.0 + 10.0) / 2.0)
+    assert np.isclose(value[0, 0], expected)
+
+
+def test_wide_bracket_in_well_sampled_column_still_interpolates():
+    # A wide bracket (3 steps) in a column observed at 5 elevations is
+    # real echo whose low sweeps are null where the echo base is high --
+    # it must keep interpolating. Regression for 8 Dec 2026 07:40 UTC,
+    # where the first bracket guard (steps only) hatched genuine
+    # convective columns up to 47 dBZ. The phantom (2 finite elevations)
+    # stays refused; the support exemption is what separates them.
+    heights = np.array([[[0.5]], [[1.0]], [[1.4]], [[1.8]], [[2.6]], [[3.0]], [[3.5]]])
+    sampled = np.array([[[0.0]], [[5.0]], [[np.nan]], [[np.nan]], [[10.0]], [[20.0]], [[30.0]]])
+    value, fallback, bracketed = vertical_interpolate_to_height(
+        sampled, heights, 2.0, field_name="dBZ",
+        fallback_mode="below_only", return_provenance=True,
+        max_bracket_gap_steps=2, min_bracket_support=5)
+    assert bracketed[0, 0]
+    expected = 10.0 * np.log10(0.375 * 10.0 ** 0.5 + 0.625 * 10.0 ** 1.0)
+    assert np.isclose(value[0, 0], expected)
+    # Same geometry with only 2 finite elevations in the column: refused.
+    sampled_sparse = np.array([[[0.0]], [[np.nan]], [[np.nan]], [[np.nan]], [[10.0]], [[np.nan]], [[np.nan]]])
+    value_sparse, _, bracketed_sparse = vertical_interpolate_to_height(
+        sampled_sparse, heights, 2.0, field_name="dBZ",
+        fallback_mode="below_only", return_provenance=True,
+        max_bracket_gap_steps=2, min_bracket_support=5)
+    assert not bracketed_sparse[0, 0]
+    assert not np.isfinite(value_sparse[0, 0])
+
+
+def test_bracket_gap_of_three_steps_is_refused():
+    # Lower at step 0, upper at step 3: gap 3 > 2, refused.
+    heights = np.array([[[1.0]], [[1.5]], [[2.5]], [[3.0]]])
+    sampled = np.array([[[0.0]], [[np.nan]], [[np.nan]], [[10.0]]])
+    value, fallback, bracketed = vertical_interpolate_to_height(
+        sampled, heights, 2.0, field_name="dBZ",
+        fallback_mode="below_only", return_provenance=True,
+        max_bracket_gap_steps=2)
+    assert not np.isfinite(value[0, 0])
+    assert not bracketed[0, 0]
+    assert not fallback[0, 0]
+
+
+def test_cappi_bracket_guard_flags_phantom_cell_as_broken_bracket():
+    # End-to-end version of the 9 Dec 2026 phantom: four-slice volume where
+    # only the lowest (5 deg) and highest (30 deg) sweeps carry data, so the
+    # bracket at the target cell spans 3 elevation steps. The raw volume
+    # brackets (no guard on the raw call), the guarded QC'd volume does
+    # not, so the cell must be flagged broken bracket (amber) and carry no
+    # interpolated value. Geometry mirrors
+    # test_qc_masked_bracketing_sweep_flags_exact_broken_bracket_cell:
+    # stop_range_km=5.0, grid_resolution_km=2.0 -> 5x5 grid, target cell
+    # (x=0, y=4) at r=4 km, az=0 deg; beam heights there are ~0.35 km at
+    # 5 deg and ~2.0 km at 30 deg, bracketing the 1.5 km target.
+    range_edges = np.arange(13, dtype=float) * 0.5  # 0.0..6.0 km
+    az_centers = np.arange(36, dtype=float) * 10.0
+
+    def _slice(elev, fill_value):
+        arr = np.full((36, 12), fill_value, dtype=float)
+        return {
+            "elevation": elev,
+            "field_name": "dBZ",
+            "field": np.ma.masked_invalid(arr),
+            "azimuth_centers": az_centers,
+            "range_edges_km": range_edges,
+            "stop_range_km": 5.0,
+            "metadata": {},
+        }
+
+    slices = [
+        _slice(5.0, 25.0),
+        _slice(15.0, np.nan),
+        _slice(25.0, np.nan),
+        _slice(30.0, 25.0),
+    ]
+    site = {"name": "Cilacap", "lat": -7.63541, "lon": 109.036642, "alt_km": 0.05}
+    cappi = build_cappi(
+        slices,
+        2.0,
+        "2026-12-07 07:40:00-07:46:00 UTC",
+        site,
+        1.5,
+        pseudo=False,
+    )
+
+    iy = int(np.where(np.isclose(cappi["y_km"], 4.0))[0][0])
+    ix = int(np.where(np.isclose(cappi["x_km"], 0.0))[0][0])
+    assert not np.isfinite(np.ma.filled(cappi["field"], np.nan)[iy, ix])
+    assert bool(cappi["broken_bracket_mask"][iy, ix])
+    assert int(cappi["coverage_flag"][iy, ix]) == COVERAGE_FLAG_QC_BROKEN_BRACKET
+    assert cappi["broken_bracket_fraction"] > 0.0
+
+
 def test_qc_masked_bracketing_sweep_flags_exact_broken_bracket_cell():
     # End-to-end true positive: two-slice volume where RAW brackets (both
     # slices finite in raw), but QC masks the lower sweep at exactly one cell.

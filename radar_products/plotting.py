@@ -523,7 +523,7 @@ def add_cappi_coverage_note(ax, product_data):
         beam_word = "nearest beam" if is_pcappi else "lowest beam"
         parts.append(f"blue hatch = fallback ({beam_word}, not at {height:g} km)")
     if broken.any():
-        parts.append("amber hatch = QC-masked bracket (no interpolation)")
+        parts.append("amber hatch = broken bracket (no interpolation)")
     ax.text(
         0.99,
         0.02,

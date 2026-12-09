@@ -15,6 +15,21 @@ PPI_ELEVATION_DEG = 0.5
 # the radar. PCAPPI keeps its own height (2.0 km).
 CAPPI_HEIGHT_KM = 1.5
 PCAPPI_HEIGHT_KM = 2.0
+# CAPPI bracket guard: the two elevations bracketing the target height must
+# be at most this many steps apart in the sorted elevation list (2 = at most
+# one intermediate elevation missing/null at that pixel) -- UNLESS the column
+# is observed at at least CAPPI_MIN_BRACKET_SUPPORT elevations. A wide
+# bracket in a poorly sampled column means the "upper" beam is not measuring
+# the same column -- e.g. a sea-surface point target at 0.5 deg interpolated
+# against a noise gate at 20.5 deg produced a phantom 74.95 dBZ at 1.5 km on
+# 9 Dec 2026 07:30 UTC (10 steps, 6.5 km vertical gap, only 2 finite
+# elevations). A wide bracket in a well-sampled column is different: real
+# convective columns on 8 Dec 2026 07:40 UTC bracket across 3 steps with
+# 6-9 finite elevations (low sweeps null where the echo base is high), and
+# must keep interpolating. Wide-bracket cells in poorly sampled columns are
+# refused interpolation and flagged as broken bracket (amber hatch).
+CAPPI_MAX_BRACKET_GAP_STEPS = 2
+CAPPI_MIN_BRACKET_SUPPORT = 5
 SRI_ELEVATION_DEG = 0.5
 SRI_ZR_A = 200.0
 SRI_ZR_B = 1.6

@@ -63,7 +63,7 @@ def finalize_product(product_data, product_type):
             f"fallback (lowest beam, not at {height:g} km)"
         )
         if product_data.get("broken_bracket_fraction", 0.0) > 0.0:
-            product_data["coverage_note"] += "; hatched amber = QC-masked bracket"
+            product_data["coverage_note"] += "; hatched amber = broken bracket"
     elif product_type == "pcappi":
         fallback = product_data.get("fallback_fraction", 0.0)
         height_range = product_data.get("height_range_km", (float("nan"), float("nan")))

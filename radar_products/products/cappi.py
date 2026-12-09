@@ -1,6 +1,6 @@
 import numpy as np
 
-from radar_products.config import MISSING_VALUE_THRESHOLD
+from radar_products.config import CAPPI_MAX_BRACKET_GAP_STEPS, CAPPI_MIN_BRACKET_SUPPORT, MISSING_VALUE_THRESHOLD
 from radar_products.metadata import format_scan_time_for_panel
 from radar_products.processing import grid_azimuth_degrees, make_cartesian_grid, sample_slice_on_cartesian_grid
 
@@ -42,6 +42,17 @@ def build_cappi(slice_data_list, grid_resolution_km, time_label, radar_site, tar
     - cone of silence (target above the highest beam): leave the cell
       missing and mark it in ``hole_mask`` -- never fill it, so "no data"
       can never look like "no rain".
+    - bracket guard (``CAPPI_MAX_BRACKET_GAP_STEPS`` /
+      ``CAPPI_MIN_BRACKET_SUPPORT``): the two elevations bracketing the
+      target must be at most that many steps apart in the sorted elevation
+      list, unless the column is observed at at least
+      ``CAPPI_MIN_BRACKET_SUPPORT`` elevations. A wide bracket in a poorly
+      sampled column is refused interpolation and flagged as broken bracket
+      (amber hatch), so a point target at the lowest beam can never be
+      interpolated against a noise gate at the top beam. A wide bracket in
+      a well-sampled column (real echo whose low sweeps are null where the
+      echo base is high) keeps interpolating. PCAPPI (``pseudo=True``)
+      keeps nearest-beam behaviour and is not guarded.
     ``pseudo=True`` builds a PCAPPI instead: nearest-beam fallback
     everywhere (including the cone), as before.
     """
@@ -52,10 +63,16 @@ def build_cappi(slice_data_list, grid_resolution_km, time_label, radar_site, tar
     ground_range_km = np.hypot(grid["x_grid"], grid["y_grid"])
     azimuth_degrees = grid_azimuth_degrees(grid)
     sampled_slices, height_slices = sample_volume_on_cartesian_grid(slice_data_list, ground_range_km, azimuth_degrees, radar_site["alt_km"])
+    # Bracket guard applies to CAPPI only; PCAPPI is nearest-beam by
+    # definition, so its interpolation is left unguarded.
+    max_bracket_gap_steps = CAPPI_MAX_BRACKET_GAP_STEPS if not pseudo else None
+    min_bracket_support = CAPPI_MIN_BRACKET_SUPPORT if not pseudo else None
     field, fallback_mask, bracketed_mask = vertical_interpolate_to_height(
         sampled_slices, height_slices, target_height_km,
         field_name=slice_data_list[0]["field_name"],
         fallback_mode=fallback_mode, return_provenance=True,
+        max_bracket_gap_steps=max_bracket_gap_steps,
+        min_bracket_support=min_bracket_support,
     )
     raw_slice_data_list = [
         {
@@ -189,12 +206,17 @@ def compute_broken_bracket_mask(
     fallback_mask,
     hole_mask,
 ):
-    """Identify cells left unbracketed because QC masked a bracketing sweep.
+    """Identify cells left unbracketed although the raw (pre-QC) volume
+    brackets the target height.
 
-    A cell is a QC-broken bracket iff the raw (pre-QC) volume brackets the
-    target height (``bracketed_raw_mask`` is True), the QC'd volume does not
+    A cell is a broken bracket iff the raw volume brackets the target
+    (``bracketed_raw_mask`` is True), the QC'd volume does not
     (``~bracketed_mask``), and the cell is neither filled by fallback
     (``~fallback_mask``) nor in the cone of silence (``~hole_mask``).
+    Two causes: QC masked a bracketing sweep, or the bracket guard
+    refused interpolation because the bracketing elevations are too far
+    apart in a poorly sampled column (``CAPPI_MAX_BRACKET_GAP_STEPS`` /
+    ``CAPPI_MIN_BRACKET_SUPPORT``).
     """
     return (
         np.asarray(bracketed_raw_mask, dtype=bool)
@@ -217,7 +239,9 @@ def build_coverage_flag(
     0 = bracketed
     1 = fallback_below
     2 = cone_of_silence
-    3 = qc_broken_bracket
+    3 = broken_bracket (QC-masked bracketing sweep, or bracket guard
+        refused interpolation because the bracketing elevations are too
+        far apart)
     4 = fallback_above_pcappi
     255 = clear air or outside radar range (fill value)
     """
@@ -257,7 +281,7 @@ def _interpolate_field_values(lower, upper, weight, field_name):
     return lower * (1.0 - weight) + upper * weight
 
 
-def vertical_interpolate_to_height(sampled_slices, height_slices, target_height_km, field_name=None, allow_nearest_fallback=False, fallback_mode=None, return_provenance=False):
+def vertical_interpolate_to_height(sampled_slices, height_slices, target_height_km, field_name=None, allow_nearest_fallback=False, fallback_mode=None, return_provenance=False, max_bracket_gap_steps=None, min_bracket_support=None):
     """Interpolate a sampled volume to one constant height.
 
     fallback_mode:
@@ -269,28 +293,52 @@ def vertical_interpolate_to_height(sampled_slices, height_slices, target_height_
       cells where the target is ABOVE the highest beam (cone of silence)
       stay missing.
     ``allow_nearest_fallback=True`` is the legacy spelling of "nearest".
+    ``max_bracket_gap_steps`` (None = no limit): the two elevations
+    bracketing the target must be at most this many steps apart in the
+    sorted elevation list -- unless ``min_bracket_support`` is set and
+    the column is observed at at least that many elevations. A wide
+    bracket is refused interpolation only when the column is poorly
+    sampled: the upper beam is then not measuring the same column (e.g.
+    a sea-surface point target at 0.5 deg interpolated against a noise
+    gate at 20.5 deg). A wide bracket in a well-sampled column (real
+    echo whose low sweeps are null where the echo base is high) keeps
+    interpolating. Refused cells are left unbracketed, so ``build_cappi``
+    flags them as broken bracket when the raw volume brackets.
     """
     if fallback_mode is None:
         fallback_mode = "nearest" if allow_nearest_fallback else "none"
     shape = sampled_slices.shape[1:]
     lower_values = np.full(shape, np.nan); upper_values = np.full(shape, np.nan)
     lower_heights = np.full(shape, np.nan); upper_heights = np.full(shape, np.nan)
+    lower_idx = np.full(shape, -1, dtype=int); upper_idx = np.full(shape, -1, dtype=int)
+    n_finite = np.zeros(shape, dtype=int)
     nearest_values = np.full(shape, np.nan); nearest_distance = np.full(shape, np.inf)
     min_height = np.full(shape, np.inf); max_height = np.full(shape, -np.inf)
-    for sampled, heights in zip(sampled_slices, height_slices):
+    for step, (sampled, heights) in enumerate(zip(sampled_slices, height_slices)):
         valid = np.isfinite(sampled) & np.isfinite(heights)
+        n_finite += valid
         below = valid & (heights <= target_height_km); above = valid & (heights >= target_height_km)
         update_lower = below & (~np.isfinite(lower_heights) | (heights > lower_heights))
         update_upper = above & (~np.isfinite(upper_heights) | (heights < upper_heights))
         distance = np.abs(heights - target_height_km); update_nearest = valid & (distance < nearest_distance)
         lower_values[update_lower] = sampled[update_lower]; lower_heights[update_lower] = heights[update_lower]
+        lower_idx[update_lower] = step
         upper_values[update_upper] = sampled[update_upper]; upper_heights[update_upper] = heights[update_upper]
+        upper_idx[update_upper] = step
         nearest_values[update_nearest] = sampled[update_nearest]; nearest_distance[update_nearest] = distance[update_nearest]
         finite_heights = np.isfinite(heights)
         min_height = np.minimum(min_height, np.where(finite_heights, heights, np.inf))
         max_height = np.maximum(max_height, np.where(finite_heights, heights, -np.inf))
     interpolated = np.full(shape, np.nan)
     bracketed = np.isfinite(lower_values) & np.isfinite(upper_values)
+    if max_bracket_gap_steps is not None:
+        gap_ok = (upper_idx - lower_idx) <= int(max_bracket_gap_steps)
+        if min_bracket_support is not None:
+            # Well-sampled columns stay bracketed across a wide gap: the
+            # column is observed at many elevations, so the missing sweeps
+            # are holes in an otherwise sampled column.
+            gap_ok = gap_ok | (n_finite >= int(min_bracket_support))
+        bracketed = bracketed & gap_ok
     same_height = bracketed & np.isclose(lower_heights, upper_heights)
     between = bracketed & ~same_height
     interpolated[same_height] = lower_values[same_height]
