@@ -285,7 +285,7 @@ def render_elevation_frame(slice_data):
     return Image.open(buffer).convert("P", palette=Image.Palette.ADAPTIVE)
 
 
-def plot_product(product_data, output_file):
+def plot_product(product_data, output_file, beam_blockage=None):
     output_file.parent.mkdir(parents=True, exist_ok=True)
     product_data = apply_field_spec(product_data)
     display_field = _apply_display_filters(product_data["field"], product_data)
@@ -327,6 +327,10 @@ def plot_product(product_data, output_file):
     # at the promised height). See radar_products/products/cappi.py.
     add_cappi_coverage_overlay(ax, product_data, radar_lon, radar_lat, map_crs)
     add_cappi_coverage_note(ax, product_data)
+    if beam_blockage is not None:
+        _draw_beam_blockage_overlay(
+            ax, product_data, beam_blockage, radar_lon, radar_lat, map_crs
+        )
 
     elevations = product_data["elevations"]
     min_height, max_height = product_data.get("height_range_km", (np.nan, np.nan))
@@ -532,6 +536,130 @@ def add_cappi_coverage_note(ax, product_data):
         bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.8, "pad": 2.0},
         zorder=RADAR_IMAGE_ZORDER + 2,
     )
+
+
+def _resample_blockage_to_cartesian(
+    blockage_2d,
+    azimuth_centers_deg,
+    range_centers_km,
+    extent_km,
+    grid_step_km=0.25,
+):
+    """Nearest-bin polar-to-Cartesian resample of a 2D blockage grid.
+
+    Uncovered / NaN cells stay NaN (never smoothed or invented).
+    """
+    x_min, x_max, y_min, y_max = extent_km
+    x_km = np.arange(x_min + 0.5 * grid_step_km, x_max, grid_step_km, dtype=float)
+    y_km = np.arange(y_min + 0.5 * grid_step_km, y_max, grid_step_km, dtype=float)
+    x_grid, y_grid = np.meshgrid(x_km, y_km)
+    ground_range_km = np.hypot(x_grid, y_grid)
+    azimuth_deg = (np.degrees(np.arctan2(x_grid, y_grid)) + 360.0) % 360.0
+
+    az = np.mod(np.asarray(azimuth_centers_deg, dtype=float), 360.0)
+    rng = np.asarray(range_centers_km, dtype=float)
+    order_az = np.argsort(az, kind="stable")
+    sorted_az = az[order_az]
+    ext_az = np.concatenate(([sorted_az[-1] - 360.0], sorted_az, [sorted_az[0] + 360.0]))
+    ext_idx = np.concatenate(([order_az[-1]], order_az, [order_az[0]]))
+    pos_az = np.clip(np.searchsorted(ext_az, azimuth_deg), 1, ext_az.size - 1)
+    row = np.where(
+        azimuth_deg - ext_az[pos_az - 1] <= ext_az[pos_az] - azimuth_deg,
+        ext_idx[pos_az - 1],
+        ext_idx[pos_az],
+    )
+
+    order_rng = np.argsort(rng, kind="stable")
+    sorted_rng = rng[order_rng]
+    if sorted_rng.size == 1:
+        col = np.full(ground_range_km.shape, order_rng[0], dtype=int)
+        max_r = float(sorted_rng[0])
+    else:
+        pos_r = np.clip(np.searchsorted(sorted_rng, ground_range_km), 1, sorted_rng.size - 1)
+        col = np.where(
+            np.abs(ground_range_km - sorted_rng[pos_r - 1])
+            <= np.abs(sorted_rng[pos_r] - ground_range_km),
+            order_rng[pos_r - 1],
+            order_rng[pos_r],
+        )
+        half_step = 0.5 * float(sorted_rng[-1] - sorted_rng[-2])
+        max_r = float(sorted_rng[-1]) + half_step
+
+    out = np.full(ground_range_km.shape, np.nan, dtype=float)
+    in_range = ground_range_km <= max_r
+    out[in_range] = blockage_2d[row[in_range], col[in_range]]
+    return out
+
+
+def add_blockage_hatch(
+    ax,
+    blockage_grid,
+    azimuth_centers_deg,
+    range_centers_km,
+    radar_lon,
+    radar_lat,
+    map_crs,
+    threshold=0.5,
+):
+    """Draw a subtle diagonal hatch ONLY where DEM beam blockage > ``threshold``.
+
+    Follows the :func:`add_cappi_coverage_overlay` RGBA-texture pattern.
+    Uncovered (NaN) cells and cells with blockage <= ``threshold`` (default 50%)
+    stay completely transparent.
+    """
+    if blockage_grid is None:
+        return
+    arr = np.asarray(blockage_grid, dtype=float)
+    if arr.ndim == 3:
+        arr = arr[0]
+    if arr.ndim != 2 or arr.size == 0:
+        return
+    if not np.any(np.isfinite(arr) & (arr > threshold)):
+        return
+
+    extent_km = (-PLOT_RANGE_X_KM, PLOT_RANGE_X_KM, -PLOT_RANGE_Y_KM, PLOT_RANGE_Y_KM)
+    cart = _resample_blockage_to_cartesian(
+        arr, azimuth_centers_deg, range_centers_km, extent_km
+    )
+    blocked = np.isfinite(cart) & (cart > threshold)
+    if not blocked.any():
+        return
+
+    rows = np.arange(blocked.shape[0])[:, None]
+    cols = np.arange(blocked.shape[1])[None, :]
+    stripe = ((rows + cols) % 9) < 2
+    rgba = np.zeros((*blocked.shape, 4), dtype=float)
+    rgba[blocked & stripe] = (0.55, 0.15, 0.15, 0.45)
+
+    ax.imshow(
+        rgba,
+        origin="lower",
+        extent=radar_km_to_mercator_extent(radar_lon, radar_lat, extent_km),
+        transform=map_crs,
+        zorder=RADAR_IMAGE_ZORDER + 1,
+        interpolation="nearest",
+    )
+
+
+def _draw_beam_blockage_overlay(ax, product_data, beam_blockage, radar_lon, radar_lat, map_crs):
+    """Unpack a static-map blockage dict and call :func:`add_blockage_hatch`."""
+    if not isinstance(beam_blockage, dict):
+        return
+    grid = beam_blockage.get("beam_blockage")
+    az = beam_blockage.get("azimuth_centers_deg")
+    rng = beam_blockage.get("range_centers_km")
+    if grid is None or az is None or rng is None:
+        return
+    arr = np.asarray(grid, dtype=float)
+    if arr.ndim == 3:
+        elevs = beam_blockage.get("elevations_deg")
+        prod_elevs = product_data.get("elevations") or []
+        if elevs is not None and len(prod_elevs) == 1:
+            idx = int(np.argmin(np.abs(np.asarray(elevs, dtype=float) - float(prod_elevs[0]))))
+            arr = arr[idx]
+        else:
+            arr = arr[0]
+    add_blockage_hatch(ax, arr, az, rng, radar_lon, radar_lat, map_crs)
 
 
 def make_product_colormap(product_data):

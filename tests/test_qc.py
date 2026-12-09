@@ -424,3 +424,226 @@ def test_qc_flags_bitmask_and_unique_counts(monkeypatch, tmp_path):
     assert sec_out[1]["qc_flags"][5, 50] == 0
     for sw in sec_report["sweeps"]:
         assert sum(v for k, v in sw.items() if k.startswith("unique_removed_")) == sw["removed_total"]
+
+
+def test_bio_height_and_elevation_cap(monkeypatch, tmp_path):
+    """Bio rule fires ONLY where beam_height <= 3.0 km AND elevation <= 4.6 deg.
+
+    High-elevation bio/melting-layer signatures and hail-like cores aloft must
+    be kept; low-elevation, low-height bio signatures must be removed; a bio
+    signature at elev 6.2 deg with height <= 3.0 km must be kept by the
+    elevation guard.
+    """
+    n_az, n_rng = 8, 200  # 1.0 km bins -> 0..200 km slant range
+
+    def _base_arrays():
+        dbz = np.full((n_az, n_rng), 35.0)
+        sqi = np.full((n_az, n_rng), 0.95)
+        rho = np.full((n_az, n_rng), 0.98)
+        zdr = np.full((n_az, n_rng), 0.2)
+        return dbz, sqi, rho, zdr
+
+    # 0.5 deg: bin 10 (~10.5 km slant, height ~0.10 km <= 3.0) -> REMOVED;
+    #          bin 180 (~180.5 km slant, height ~3.49 km > 3.0) -> KEPT.
+    dbz_05, sqi_05, rho_05, zdr_05 = _base_arrays()
+    for col in (10, 180):
+        dbz_05[3, col] = 18.0
+        rho_05[3, col] = 0.85
+        zdr_05[3, col] = 5.5
+
+    # 6.2 deg: bin 5 (~5.5 km slant, height ~0.60 km <= 3.0) -> KEPT by elev guard!
+    dbz_62, sqi_62, rho_62, zdr_62 = _base_arrays()
+    dbz_62[3, 5] = 18.0
+    rho_62[3, 5] = 0.85
+    zdr_62[3, 5] = 5.5
+
+    # 13.2 deg: bin 40 (~40.5 km slant, height ~9.35 km > 3.0) bio signature
+    #           + bin 35 hail-like gate (55 dBZ, ZDR 5.0, RhoHV 0.85) -> BOTH KEPT.
+    dbz_132, sqi_132, rho_132, zdr_132 = _base_arrays()
+    dbz_132[3, 40] = 18.0
+    rho_132[3, 40] = 0.85
+    zdr_132[3, 40] = 5.5
+    dbz_132[3, 35] = 55.0
+    rho_132[3, 35] = 0.85
+    zdr_132[3, 35] = 5.0
+
+    monkeypatch.setattr(qc, "load_companion_slices", _fake_companions_for({
+        0.5: (sqi_05, rho_05, zdr_05),
+        6.2: (sqi_62, rho_62, zdr_62),
+        13.2: (sqi_132, rho_132, zdr_132),
+    }))
+    monkeypatch.setattr(qc, "companion_paths", lambda path: {})
+
+    slices = [
+        _slice_with_geometry(dbz_05, elevation=0.5, range_bin_km=1.0),
+        _slice_with_geometry(dbz_62, elevation=6.2, range_bin_km=1.0),
+        _slice_with_geometry(dbz_132, elevation=13.2, range_bin_km=1.0),
+    ]
+    out, report = qc.apply_quality_control(slices, tmp_path / "x.vol.nc4")
+
+    # 0.5 deg: low-height bio removed, high-height bio kept.
+    assert report["sweeps"][0]["removed_biological"] == 1
+    assert report["sweeps"][0]["unique_removed_biological"] == 1
+    assert np.ma.is_masked(out[0]["field"][3, 10])
+    assert out[0]["qc_flags"][3, 10] & qc.BIT_BIO
+    assert not np.ma.is_masked(out[0]["field"][3, 180])
+    assert (out[0]["qc_flags"][3, 180] & qc.BIT_BIO) == 0
+
+    # 6.2 deg: height <= 3.0 km but elev > 4.6 deg -> KEPT by elevation guard.
+    assert report["sweeps"][1]["removed_biological"] == 0
+    assert not np.ma.is_masked(out[1]["field"][3, 5])
+    assert (out[1]["qc_flags"][3, 5] & qc.BIT_BIO) == 0
+
+    # 13.2 deg: high-height bio signature and hail-like gate both KEPT.
+    assert report["sweeps"][2]["removed_biological"] == 0
+    assert not np.ma.is_masked(out[2]["field"][3, 40])
+    assert not np.ma.is_masked(out[2]["field"][3, 35])
+    assert out[2]["field"][3, 35] == 55.0
+
+
+def test_per_elevation_sqi_thresholds_and_fallback(monkeypatch, tmp_path):
+    """Per-elevation SQI table applies exact float keys and falls back to 0.25."""
+    shape = (6, 10)
+
+    def _make_sweeps():
+        sweeps_comp = {}
+        slices = []
+        for elev in (0.5, 3.3, 20.5):
+            dbz = np.full(shape, 35.0)
+            sqi = np.full(shape, 0.95)
+            rho = np.full(shape, 0.98)
+            zdr = np.full(shape, 0.2)
+            # Two weak gates (<20 dBZ): SQI 0.20 at (2, 2) and SQI 0.30 at (2, 5).
+            dbz[2, 2] = 15.0
+            sqi[2, 2] = 0.20
+            dbz[2, 5] = 15.0
+            sqi[2, 5] = 0.30
+            sweeps_comp[elev] = (sqi, rho, zdr)
+            slices.append(_slice_with_geometry(dbz, elevation=elev, range_bin_km=0.5))
+        return slices, sweeps_comp
+
+    # 1. Explicit per-elevation dict {0.5: 0.40, 20.5: 0.15}; 3.3 falls back to 0.25.
+    slices, comp = _make_sweeps()
+    monkeypatch.setattr(qc, "load_companion_slices", _fake_companions_for(comp))
+    monkeypatch.setattr(qc, "companion_paths", lambda path: {})
+
+    out, report = qc.apply_quality_control(
+        slices,
+        tmp_path / "x.vol.nc4",
+        thresholds={"noise_sqi_min_by_elev": {0.5: 0.40, 20.5: 0.15}},
+    )
+    # 0.5 deg (cut 0.40): both 0.20 and 0.30 removed
+    assert report["sweeps"][0]["removed_noise"] == 2
+    assert np.ma.is_masked(out[0]["field"][2, 2])
+    assert np.ma.is_masked(out[0]["field"][2, 5])
+    # 3.3 deg (fallback 0.25): 0.20 removed, 0.30 kept
+    assert report["sweeps"][1]["removed_noise"] == 1
+    assert np.ma.is_masked(out[1]["field"][2, 2])
+    assert not np.ma.is_masked(out[1]["field"][2, 5])
+    # 20.5 deg (cut 0.15): both 0.20 and 0.30 kept
+    assert report["sweeps"][2]["removed_noise"] == 0
+    assert not np.ma.is_masked(out[2]["field"][2, 2])
+    assert not np.ma.is_masked(out[2]["field"][2, 5])
+
+    # 2. Empty dict {} falls back to global 0.25 on all elevations.
+    slices_empty, comp_empty = _make_sweeps()
+    monkeypatch.setattr(qc, "load_companion_slices", _fake_companions_for(comp_empty))
+    out_empty, report_empty = qc.apply_quality_control(
+        slices_empty,
+        tmp_path / "x.vol.nc4",
+        thresholds={"noise_sqi_min_by_elev": {}},
+    )
+    for idx in range(3):
+        assert report_empty["sweeps"][idx]["removed_noise"] == 1
+        assert np.ma.is_masked(out_empty[idx]["field"][2, 2])
+        assert not np.ma.is_masked(out_empty[idx]["field"][2, 5])
+
+
+def test_clutter_map_rule_guards_and_inactive_default(monkeypatch, tmp_path):
+    """Clutter-map rule removes high-freq gates ONLY with defect and without
+    aloft rain support; inactive when clutter_map_path is None."""
+    n_az, n_rng = 12, 20
+    range_bin_km = 0.5
+    az_centers = np.arange(n_az, dtype=float)
+    rng_centers = (np.arange(n_rng, dtype=float) + 0.5) * range_bin_km
+
+    freq_static = np.zeros((n_az, n_rng), dtype=np.float32)
+    freq_duct = np.zeros((n_az, n_rng), dtype=np.float32)
+    # Mark two gates as high static clutter frequency (>= 0.50):
+    #   (4, 8): will have polarimetric defect (RhoHV 0.85, SQI 0.40) -> candidate
+    #   (8, 8): clean rain (RhoHV 0.97, SQI 0.92) -> MUST NOT fire on freq alone
+    freq_static[4, 8] = 0.80
+    freq_static[8, 8] = 0.90
+
+    map_path = tmp_path / "synthetic_clutter.npz"
+    np.savez(
+        map_path,
+        clutter_freq_static=freq_static,
+        clutter_freq_duct=freq_duct,
+        azimuth_centers_deg=az_centers,
+        range_centers_km=rng_centers,
+        n_scans=np.array(12),
+        empty=np.array(False),
+    )
+
+    def _build_volume(aloft_rain: bool):
+        dbz_05 = np.full((n_az, n_rng), 35.0)
+        sqi_05 = np.full((n_az, n_rng), 0.92)
+        rho_05 = np.full((n_az, n_rng), 0.97)
+        zdr_05 = np.full((n_az, n_rng), 0.2)
+        # Target clutter-map gate (4, 8): dBZ 35 (>30 so ordinary clutter/noise
+        # don't touch it), RhoHV 0.85 (<0.88 defect, >=0.60 so severe doesn't hit),
+        # SQI 0.40 (<0.45 defect).
+        rho_05[4, 8] = 0.85
+        sqi_05[4, 8] = 0.40
+
+        dbz_33 = np.full((n_az, n_rng), 25.0 if aloft_rain else 5.0)
+        sqi_33 = np.full((n_az, n_rng), 0.92)
+        rho_33 = np.full((n_az, n_rng), 0.97)
+        zdr_33 = np.full((n_az, n_rng), 0.2)
+
+        monkeypatch.setattr(qc, "load_companion_slices", _fake_companions_for({
+            0.5: (sqi_05, rho_05, zdr_05),
+            3.3: (sqi_33, rho_33, zdr_33),
+        }))
+        monkeypatch.setattr(qc, "companion_paths", lambda path: {})
+        return [
+            _slice_with_geometry(dbz_05, elevation=0.5, range_bin_km=range_bin_km),
+            _slice_with_geometry(dbz_33, elevation=3.3, range_bin_km=range_bin_km),
+        ]
+
+    # Case 1: Map active, defect present, NO aloft support -> removed with BIT_CLUTTER_MAP
+    slices1 = _build_volume(aloft_rain=False)
+    out1, rep1 = qc.apply_quality_control(
+        slices1, tmp_path / "x.vol.nc4", thresholds={"clutter_map_path": str(map_path)}
+    )
+    assert rep1["clutter_map_active"] is True
+    assert rep1["sweeps"][0]["removed_clutter_map"] == 1
+    assert rep1["sweeps"][0]["unique_removed_clutter_map"] == 1
+    assert np.ma.is_masked(out1[0]["field"][4, 8])
+    assert out1[0]["qc_flags"][4, 8] & qc.BIT_CLUTTER_MAP
+    # High-freq gate WITHOUT polarimetric defect MUST survive
+    assert not np.ma.is_masked(out1[0]["field"][8, 8])
+    assert (out1[0]["qc_flags"][8, 8] & qc.BIT_CLUTTER_MAP) == 0
+    assert sum(v for k, v in rep1["sweeps"][0].items() if k.startswith("unique_removed_")) == rep1["sweeps"][0]["removed_total"]
+
+    # Case 2: Same gate WITH aloft rain support -> vetoed and KEPT
+    slices2 = _build_volume(aloft_rain=True)
+    out2, rep2 = qc.apply_quality_control(
+        slices2, tmp_path / "x.vol.nc4", thresholds={"clutter_map_path": str(map_path)}
+    )
+    assert rep2["sweeps"][0]["removed_clutter_map"] == 0
+    assert rep2["sweeps"][0]["unique_removed_clutter_map"] == 0
+    assert not np.ma.is_masked(out2[0]["field"][4, 8])
+    assert (out2[0]["qc_flags"][4, 8] & qc.BIT_CLUTTER_MAP) == 0
+
+    # Case 3: clutter_map_path=None -> inactive, counters 0, nothing changes
+    slices3 = _build_volume(aloft_rain=False)
+    out3, rep3 = qc.apply_quality_control(
+        slices3, tmp_path / "x.vol.nc4", thresholds={"clutter_map_path": None}
+    )
+    assert rep3["clutter_map_active"] is False
+    assert rep3["sweeps"][0]["removed_clutter_map"] == 0
+    assert rep3["sweeps"][0]["unique_removed_clutter_map"] == 0
+    assert not np.ma.is_masked(out3[0]["field"][4, 8])
+

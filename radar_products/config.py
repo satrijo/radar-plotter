@@ -160,6 +160,31 @@ QC_SECTOR_AP_ALOFT_RHOHV_MIN = 0.92
 QC_SECTOR_AP_ALOFT_SQI_MIN = 0.50
 QC_SECTOR_AP_ALOFT_MIN_GATES = 3
 
+# --- P0.3: bio height cap, per-elevation SQI, static clutter & blockage maps ---
+# Biological scatterers (insects, birds) stay in the planetary boundary layer;
+# capping the bio rule by beam height and elevation prevents false removals in
+# the melting layer / ice-crystal region aloft.
+QC_BIO_MAX_HEIGHT_KM = 3.0
+QC_BIO_MAX_ELEVATION_DEG = 4.6
+# Per-elevation SQI noise floor keyed by float elevation (deg).  MUST remain
+# empty ({}) until populated from a validated CSI sweep (scripts/calibrate_sqi_per_elev.py);
+# never guess values here.  When empty (or for any elevation not present in the
+# table), qc.py falls back to QC_NOISE_SQI_MIN (0.25).
+QC_NOISE_SQI_MIN_BY_ELEV: dict[float, float] = {}
+# Two-layer static clutter-frequency map (freq_static + freq_duct) and DEM
+# beam-blockage map paths.
+# STATUS:
+# - Clutter maps are currently EMPTY/INACTIVE: the clear-air indexer scanned
+#   28,658 volumes and found ZERO candidates in both static and duct pools.
+#   Keep QC_CLUTTER_MAP_PATH = None until valid clear-air candidates exist.
+# - Beam-blockage map is pending host DEM coverage verification
+#   (scripts/build_beam_blockage.py).  Even once built, blockage is for
+#   plotting overlays ONLY and is never used as a geometry-only QC mask.
+QC_CLUTTER_MAP_PATH = None
+QC_BEAM_BLOCKAGE_PATH = None
+QC_CLUTTER_FREQ_STATIC_MIN = 0.50
+QC_CLUTTER_FREQ_DUCT_MIN = 0.40
+
 PLOT_RANGE_X_KM = 80.0
 PLOT_RANGE_Y_KM = 60.0
 CMAX_RANGE_X_KM = 80.0

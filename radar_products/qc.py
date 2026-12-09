@@ -33,7 +33,19 @@ severe ground clutter (low elevations only)
 
 biological scatterers (insects, birds)
     Insects and birds produce high differential reflectivity together with
-    low RhoHV.  Precipitation keeps ZDR near 0 dB.
+    low RhoHV.  Precipitation keeps ZDR near 0 dB.  Capped to low altitude
+    (beam height <= 3.0 km) and low tilts (elevation <= 4.6 deg) so melting-
+    layer and ice-crystal microphysics aloft are never misclassified as bio.
+
+clutter-frequency map (config-gated, P0.3)
+    When a non-empty, grid-aligned polar clutter-frequency map is configured
+    (``QC_CLUTTER_MAP_PATH``), gates with high static clutter frequency
+    (``freq_static >= 0.50``) or ducting clutter frequency during a triggered
+    duct scan (``sector_triggered and freq_duct >= 0.40``) are removed ONLY
+    when a polarimetric defect is also present (``RhoHV < 0.88`` or
+    ``SQI < 0.45``) AND no rain column is verified aloft.  Never fires on
+    geometry or frequency alone.  Currently inactive (zero clear-air
+    candidates in 28,658 volumes scanned).
 
 speckle
     Gates that have no valid neighbour in the 3x3 polar neighbourhood are
@@ -61,17 +73,19 @@ sea-AP sector (ducting-triggered, Dec 2026 fallback)
 Every threshold is configurable and the applied values plus per-rule gate
 counts are returned in a report so a render can be reproduced and audited.
 
-Known limitations (audit F-10): the thresholds are single fixed values,
-not a fuzzy-logic / multi-feature classifier; the SQI cut is the same at
-every elevation although published optima vary with elevation; velocity
+Known limitations (audit F-10): the thresholds are fixed per-rule values,
+not a fuzzy-logic / multi-feature classifier; the SQI noise cut is now
+per-elevation-capable via ``QC_NOISE_SQI_MIN_BY_ELEV`` (currently empty,
+falling back to 0.25 until calibrated by a defensible CSI sweep); velocity
 (V ~= 0 for ground clutter) and KDP/PhiDP are not used -- the severe tier
 is the mitigation for strong clutter, and a |V| < 2 m/s gate was left out
 on purpose because the loader does not read the V companion volume. The
 report therefore also breaks removals down by ground-range band, and
 ``scripts/qc_validate.py`` compares the result against the vendor CMAX.
-The sea-AP sector rule is an interim bridge until the two-layer static
-clutter-frequency map (freq_static + freq_duct) is built from clear-air
-scans.
+The two-layer static clutter-frequency map rule (freq_static + freq_duct)
+is implemented and config-gated, but remains inactive pending clear-air
+scan candidates (zero candidates across 28,658 volumes scanned), so the
+sea-AP sector fallback remains active as the interim bridge.
 """
 
 from __future__ import annotations
@@ -80,11 +94,23 @@ import numpy as np
 from scipy.ndimage import convolve
 
 from radar_products.processing import beam_height_km
+from radar_products.static_maps import (
+    has_clutter_maps,
+    load_static_maps,
+    lookup_clutter_freq,
+    verify_grid_alignment,
+)
 from radar_products.config import (
+    QC_BEAM_BLOCKAGE_PATH,
     QC_BIO_DBZ_MAX,
+    QC_BIO_MAX_ELEVATION_DEG,
+    QC_BIO_MAX_HEIGHT_KM,
     QC_BIO_RHOHV_MAX,
     QC_BIO_ZDR_MIN,
     QC_CLUTTER_DBZ_MAX,
+    QC_CLUTTER_FREQ_DUCT_MIN,
+    QC_CLUTTER_FREQ_STATIC_MIN,
+    QC_CLUTTER_MAP_PATH,
     QC_CLUTTER_RHOHV_MAX,
     QC_DESPECKLE,
     QC_DESPECKLE_DBZ_MAX,
@@ -93,6 +119,7 @@ from radar_products.config import (
     QC_NEAR_RADAR_RING_RANGE_KM,
     QC_NOISE_DBZ_MAX,
     QC_NOISE_SQI_MIN,
+    QC_NOISE_SQI_MIN_BY_ELEV,
     QC_SECTOR_AP_ALOFT_DBZ_MIN,
     QC_SECTOR_AP_ALOFT_MIN_GATES,
     QC_SECTOR_AP_ALOFT_RHOHV_MIN,
@@ -112,6 +139,7 @@ from radar_products.config import (
 
 DEFAULT_THRESHOLDS = {
     "noise_sqi_min": QC_NOISE_SQI_MIN,
+    "noise_sqi_min_by_elev": dict(QC_NOISE_SQI_MIN_BY_ELEV),
     "noise_dbz_max": QC_NOISE_DBZ_MAX,
     "clutter_rhohv_max": QC_CLUTTER_RHOHV_MAX,
     "clutter_dbz_max": QC_CLUTTER_DBZ_MAX,
@@ -121,6 +149,12 @@ DEFAULT_THRESHOLDS = {
     "bio_zdr_min": QC_BIO_ZDR_MIN,
     "bio_rhohv_max": QC_BIO_RHOHV_MAX,
     "bio_dbz_max": QC_BIO_DBZ_MAX,
+    "bio_max_height_km": QC_BIO_MAX_HEIGHT_KM,
+    "bio_max_elevation_deg": QC_BIO_MAX_ELEVATION_DEG,
+    "clutter_map_path": QC_CLUTTER_MAP_PATH,
+    "beam_blockage_path": QC_BEAM_BLOCKAGE_PATH,
+    "clutter_freq_static_min": QC_CLUTTER_FREQ_STATIC_MIN,
+    "clutter_freq_duct_min": QC_CLUTTER_FREQ_DUCT_MIN,
     "despeckle": QC_DESPECKLE,
     "despeckle_min_neighbours": QC_DESPECKLE_MIN_NEIGHBOURS,
     "despeckle_dbz_max": QC_DESPECKLE_DBZ_MAX,
@@ -164,6 +198,7 @@ BIT_BIO = np.uint16(8)
 BIT_NEAR_RING = np.uint16(16)
 BIT_SECTOR_AP = np.uint16(32)
 BIT_SPECKLE = np.uint16(64)
+BIT_CLUTTER_MAP = np.uint16(128)
 QC_FLAG_MASKS = (
     BIT_NOISE,
     BIT_CLUTTER,
@@ -172,6 +207,7 @@ QC_FLAG_MASKS = (
     BIT_NEAR_RING,
     BIT_SECTOR_AP,
     BIT_SPECKLE,
+    BIT_CLUTTER_MAP,
 )
 QC_FLAG_MEANINGS = (
     "noise",
@@ -181,6 +217,7 @@ QC_FLAG_MEANINGS = (
     "near_radar_severe",
     "sector_ap",
     "speckle",
+    "clutter_map",
 )
 
 
@@ -319,6 +356,21 @@ def _beam_height_km(slice_data, radar_alt_km):
     return beam_height_km(centres, float(slice_data["elevation"]), radar_alt_km)
 
 
+def _sqi_threshold_for_elevation(elev_deg, th):
+    """Return the SQI noise threshold for ``elev_deg``.
+
+    Matches exact float elevation keys in ``th["noise_sqi_min_by_elev"]``
+    (e.g., keyed on the 11 known radar elevations); otherwise falls back
+    to the global ``th["noise_sqi_min"]``.
+    """
+    table = th.get("noise_sqi_min_by_elev")
+    if isinstance(table, dict) and table:
+        key = float(elev_deg)
+        if key in table:
+            return float(table[key])
+    return float(th["noise_sqi_min"])
+
+
 def _sector_ap_trigger(slice_data_list, companions, th):
     """Per-scan ducting trigger from the 0.5 deg sweep.
 
@@ -435,13 +487,23 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
         "gates_total": 0,
     }
 
+    # Load static clutter-frequency maps once per scan (config-gated).
+    # None, missing, or empty-flagged .npz files leave the rule cleanly
+    # inactive with zero counters and no error.
+    # Note: the DEM beam-blockage map (th["beam_blockage_path"]) is loaded
+    # by radar_products.static_maps for plotting overlays ONLY and is NOT
+    # used as a QC gate here (never hard-mask a sector on geometry alone).
+    clutter_maps = load_static_maps(th["clutter_map_path"])
+    clutter_maps_active = has_clutter_maps(clutter_maps)
+
     # Fallback pre-computation (Dec 2026): the sea-AP trigger is a
     # per-scan property from the 0.5 deg sweep, and the vertical-rain veto
     # reads the raw first sweep above 2.5 deg -- both must be computed
-    # before any sweep is masked in place.
+    # before any sweep is masked in place.  The clutter-map rule also reuses
+    # both signals when active.
     sector_triggered, sector_median_sqi = (False, None)
     aloft_support, aloft_slice = (None, None)
-    if th["sector_ap_enabled"]:
+    if th["sector_ap_enabled"] or clutter_maps_active:
         sector_triggered, sector_median_sqi = _sector_ap_trigger(
             slice_data_list, companions, th)
         aloft_support, aloft_slice = _aloft_rain_support_grid(
@@ -450,6 +512,7 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
     report["sector_ap_median_sqi_05deg"] = sector_median_sqi
     report["sector_ap_aloft_unavailable"] = bool(
         th["sector_ap_enabled"] and aloft_slice is None)
+    report["clutter_map_active"] = bool(clutter_maps_active)
 
     for slice_data in slice_data_list:
         dbz = _as_float(slice_data["field"])
@@ -462,20 +525,22 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
         keep = valid.copy()
         counts = {"total_gates": int(valid.sum())}
         skipped = []
+        elev = float(slice_data["elevation"])
 
-        sqi_slice = _match_by_elevation(companions.get("SQI", []), slice_data["elevation"])
+        sqi_slice = _match_by_elevation(companions.get("SQI", []), elev)
         sqi = _aligned_companion_field(slice_data, sqi_slice)
         if sqi_slice is not None and sqi is None:
             skipped.append("SQI")
         if sqi is not None:
-            bad = valid & np.isfinite(sqi) & (sqi < th["noise_sqi_min"]) \
+            sqi_min = _sqi_threshold_for_elevation(elev, th)
+            bad = valid & np.isfinite(sqi) & (sqi < sqi_min) \
                 & (dbz < th["noise_dbz_max"])
             qc_flags[bad] |= BIT_NOISE
             counts["removed_noise"] = int(bad.sum())
             counts["unique_removed_noise"] = int((keep & bad).sum())
             keep &= ~bad
 
-        rho_slice = _match_by_elevation(companions.get("RhoHV", []), slice_data["elevation"])
+        rho_slice = _match_by_elevation(companions.get("RhoHV", []), elev)
         rho = _aligned_companion_field(slice_data, rho_slice)
         if rho_slice is not None and rho is None:
             skipped.append("RhoHV")
@@ -490,7 +555,7 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
             # Severe-clutter tier: strong low-elevation echo with very low
             # correlation.  No 30 dBZ ceiling here (capped at 70 dBZ); the
             # ordinary clutter rule above leaves that whole band untouched.
-            if float(slice_data["elevation"]) <= th["severe_clutter_max_elevation_deg"]:
+            if elev <= th["severe_clutter_max_elevation_deg"]:
                 bad = valid & np.isfinite(rho) \
                     & (rho < th["severe_clutter_rhohv_max"]) \
                     & (dbz < th["severe_clutter_dbz_max"])
@@ -502,12 +567,19 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
                 counts["removed_severe_clutter"] = 0
                 counts["unique_removed_severe_clutter"] = 0
 
-        zdr_slice = _match_by_elevation(companions.get("ZDR", []), slice_data["elevation"])
+        # Compute beam heights and range centres ONCE per sweep and reuse
+        # across bio cap, near-radar ring, sector-AP, and clutter-map rules.
+        heights = _beam_height_km(slice_data, radar_alt_km)
+        centres = _range_centers_km(slice_data)
+
+        zdr_slice = _match_by_elevation(companions.get("ZDR", []), elev)
         zdr = _aligned_companion_field(slice_data, zdr_slice)
         if zdr_slice is not None and zdr is None:
             skipped.append("ZDR")
         if zdr is not None and rho is not None:
-            bad = valid & np.isfinite(zdr) & np.isfinite(rho) \
+            bio_allowed = (heights[None, :] <= th["bio_max_height_km"]) \
+                & (elev <= th["bio_max_elevation_deg"])
+            bad = valid & bio_allowed & np.isfinite(zdr) & np.isfinite(rho) \
                 & (zdr > th["bio_zdr_min"]) & (rho < th["bio_rhohv_max"]) \
                 & (dbz < th["bio_dbz_max"])
             qc_flags[bad] |= BIT_BIO
@@ -517,7 +589,7 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
 
         for field_name in skipped:
             report["companion_skipped"].append({
-                "elevation": float(slice_data["elevation"]),
+                "elevation": elev,
                 "field": field_name,
             })
 
@@ -528,10 +600,6 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
         # for backward compatibility with scripts/radar_stats.py; the paired
         # ``unique_removed_*`` counters count newly-masked gates in rule
         # order and sum to ``removed_total``.
-        heights = None
-        if th["near_radar_ring_enabled"] or th["sector_ap_enabled"]:
-            heights = _beam_height_km(slice_data, radar_alt_km)
-        centres = _range_centers_km(slice_data)
 
         if th["near_radar_ring_enabled"] and rho is not None:
             # Near-radar ring: the severe tier stops at 2.5 deg, but the
@@ -539,7 +607,7 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
             # 2.5 deg inside 0-10 km.  Extend the tier inside the low
             # cylinder (slant <= 10 km, beam height <= 2 km); below
             # 2.5 deg the ordinary severe tier already covers these gates.
-            if float(slice_data["elevation"]) > th["severe_clutter_max_elevation_deg"]:
+            if elev > th["severe_clutter_max_elevation_deg"]:
                 ring = (centres[None, :] <= th["near_radar_ring_range_km"]) \
                     & (heights[None, :] <= th["near_radar_ring_max_height_km"])
                 bad = valid & ring & np.isfinite(rho) \
@@ -557,7 +625,7 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
             counts["unique_removed_near_radar_severe"] = 0
 
         if th["sector_ap_enabled"] and sector_triggered \
-                and float(slice_data["elevation"]) <= th["sector_ap_max_elevation_deg"]:
+                and elev <= th["sector_ap_max_elevation_deg"]:
             # Sea-AP sector: fires only on a ducting scan, only inside
             # the sector and below 3 km beam height, only on gates with
             # a polarimetric defect, and never where rain is verified
@@ -594,6 +662,47 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
         else:
             counts["removed_sector_ap"] = 0
             counts["unique_removed_sector_ap"] = 0
+
+        # Static clutter-frequency map rule (config-gated, P0.3).  Requires a
+        # loaded, grid-aligned map AND a polarimetric defect (RhoHV < 0.88 or
+        # SQI < 0.45) AND no verified aloft rain support.  Never fires on
+        # geometry or clutter frequency alone.
+        if clutter_maps_active and (sqi is not None or rho is not None):
+            az = np.asarray(slice_data.get("azimuth_centers"), dtype=float)
+            if az.size == dbz.shape[0] and verify_grid_alignment(clutter_maps, az, centres):
+                freq_static, freq_duct = lookup_clutter_freq(
+                    clutter_maps,
+                    az[:, None],
+                    centres[None, :],
+                    elevation_deg=elev,
+                )
+                freq_hit = np.isfinite(freq_static) & (
+                    freq_static >= th["clutter_freq_static_min"]
+                )
+                if sector_triggered:
+                    freq_hit = freq_hit | (
+                        np.isfinite(freq_duct) & (freq_duct >= th["clutter_freq_duct_min"])
+                    )
+                defect = np.zeros_like(valid)
+                if sqi is not None:
+                    defect |= np.isfinite(sqi) & (sqi < th["sector_ap_sqi_max"])
+                if rho is not None:
+                    defect |= np.isfinite(rho) & (rho < th["sector_ap_rhohv_max"])
+                support = np.zeros_like(valid)
+                if aloft_support is not None:
+                    support = _sample_support_on_target(
+                        aloft_support, aloft_slice, slice_data)
+                bad = valid & freq_hit & defect & ~support
+                qc_flags[bad] |= BIT_CLUTTER_MAP
+                counts["removed_clutter_map"] = int(bad.sum())
+                counts["unique_removed_clutter_map"] = int((keep & bad).sum())
+                keep &= ~bad
+            else:
+                counts["removed_clutter_map"] = 0
+                counts["unique_removed_clutter_map"] = 0
+        else:
+            counts["removed_clutter_map"] = 0
+            counts["unique_removed_clutter_map"] = 0
 
         if th["despeckle"]:
             # Only erode weak echo.  A lone strong gate may still be a real
