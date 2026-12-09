@@ -9,7 +9,9 @@ ENV XDG_CACHE_HOME=/app/cache
 ENV MPLCONFIGDIR=/app/cache/matplotlib
 
 # Baked at build time: docker build --build-arg GIT_COMMIT=$(git rev-parse --short HEAD)
-ARG GIT_COMMIT=unknown
+# No default: an arg-less build leaves PLOTTER_VERSION empty so get_version()
+# falls through to FALLBACK_VERSION instead of stamping "unknown" (9 Dec 2026).
+ARG GIT_COMMIT=
 ENV PLOTTER_VERSION=${GIT_COMMIT}
 
 COPY . /app
