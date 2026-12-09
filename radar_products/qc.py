@@ -233,14 +233,15 @@ def _field_stem(name: str) -> str | None:
     return None
 
 
-def companion_paths(source_path) -> dict:
+def companion_paths(source_path, fields=None) -> dict:
     """Locate sibling vendor moment files that belong to the same scan."""
     parent = source_path.parent
     stem = _field_stem(source_path.name)
     found = {}
     if stem is None:
         return found
-    for field in COMPANION_FIELDS:
+    target_fields = COMPANION_FIELDS if fields is None else fields
+    for field in target_fields:
         for suffix in (".vol", ".vol.nc4", ".nc4"):
             candidate = parent / f"{stem}{field}{suffix}"
             if candidate.exists():
@@ -249,12 +250,25 @@ def companion_paths(source_path) -> dict:
     return found
 
 
-def load_companion_slices(source_path) -> dict:
-    """Read the companion moment volumes (SQI / RhoHV / ZDR) of the same scan."""
+def load_companion_slices(source_path, fields=None) -> dict:
+    """Read companion moment volumes of the same scan.
+
+    When ``fields`` is omitted (default ``None``), loads ``COMPANION_FIELDS``
+    (SQI / RhoHV / ZDR) and returns only keys for existing sibling files,
+    preserving legacy ``bool(companions)`` semantics in
+    ``apply_quality_control``.  When ``fields`` is explicitly provided, every
+    requested field is present in the returned dict, mapping to ``[]`` when its
+    sibling file is absent or unreadable.
+    """
     from radar_products.source import load_radar_file
 
-    slices = {}
-    for field, path in companion_paths(source_path).items():
+    if fields is None:
+        slices = {}
+        paths = companion_paths(source_path)
+    else:
+        slices = {field: [] for field in fields}
+        paths = companion_paths(source_path, fields=fields)
+    for field, path in paths.items():
         try:
             data = load_radar_file(path)
             slices[field] = data.get("slice_data_list") or []
