@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from plot_village_rain_map import (
     DISPLAY_RANGE_X_M,
     DISPLAY_RANGE_Y_M,
+    LEGEND_SWATCH_WIDTH,
     OUTPUT_DPI,
     legend_entries,
     panel_rows,
@@ -18,6 +19,7 @@ from radar_products.config import (
     CMAX_IMAGE_DPI,
     PLOT_RANGE_X_KM,
     PLOT_RANGE_Y_KM,
+    SIDE_PANEL_LEGEND_WIDTH,
 )
 
 
@@ -52,7 +54,13 @@ def test_legend_entries_order_and_counts():
     assert entries[0] == ("Ekstrem", "#8E24AA", "≥50 dBZ • 2")
     assert entries[4] == ("Ringan", "#2FA84F", "≥23 dBZ • 5")
     assert entries[5] == ("Tidak hujan", "#D5DBDB", "100 kelurahan")
-    assert entries[6][2] == "tanpa data radar"
+    assert entries[6][2] == "tanpa data"
+
+
+def test_legend_swatch_narrower_than_cmax_colour_bar():
+    # The swatch must leave room for the label + bound + count in the
+    # side panel; at the full CMAX bar width the text ran past the edge.
+    assert LEGEND_SWATCH_WIDTH < SIDE_PANEL_LEGEND_WIDTH
 
 
 def test_village_map_uses_cmax_template():
@@ -72,7 +80,7 @@ def test_panel_rows_carry_scan_and_counts():
         "se_sector_raining_villages": 0,
     }
     rows = dict(panel_rows(meta))
-    assert rows["Product"] == "Hujan per kelurahan / CAPPI 1,5 km"
+    assert rows["Product"] == "CAPPI 1,5 km"
     assert rows["Scan"] == meta["scan"]
     assert rows["Kelurahan hujan"] == "2 dari 2177 teramati"
     assert rows["Sektor SE RFI"] == "0 kelurahan hujan (az 75-175°)"

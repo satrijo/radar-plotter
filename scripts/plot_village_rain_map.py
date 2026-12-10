@@ -81,6 +81,10 @@ DISPLAY_RANGE_X_M = PLOT_RANGE_X_KM * 1000
 DISPLAY_RANGE_Y_M = PLOT_RANGE_Y_KM * 1000
 OUTPUT_DPI = CMAX_IMAGE_DPI
 
+# Tier swatches are narrower than the CMAX colour bar so the label +
+# bound + count fits in the remaining side-panel width.
+LEGEND_SWATCH_WIDTH = 0.18
+
 # (lower bound dBZ, label, hex colour). "tidak hujan" and "di luar pantauan"
 # are handled separately below.
 TIERS = (
@@ -111,14 +115,14 @@ def legend_entries(counts, n_dry):
     for bound, label, colour in TIERS:
         entries.append((label, colour, f"≥{bound:.0f} dBZ • {counts.get(label, 0)}"))
     entries.append(("Tidak hujan", DRY_COLOR, f"{n_dry} kelurahan"))
-    entries.append(("Di luar pantauan", UNMONITORED_EDGE, "tanpa data radar"))
+    entries.append(("Di luar pantauan", UNMONITORED_EDGE, "tanpa data"))
     return entries
 
 
 def panel_rows(meta):
     """Key/value rows for the side panel, in CMAX style."""
     return [
-        ("Product", "Hujan per kelurahan / CAPPI 1,5 km"),
+        ("Product", "CAPPI 1,5 km"),
         ("Scan", meta["scan"]),
         (
             "Kelurahan hujan",
@@ -145,10 +149,15 @@ def load_categories(json_path):
 
 def draw_tier_legend(panel_ax, entries):
     """Tier swatches stacked top-down in the CMAX legend rect, with the
-    label and count to the right of each swatch."""
+    label and count to the right of each swatch.
+
+    The swatch is narrower than the CMAX colour bar (SIDE_PANEL_LEGEND_WIDTH)
+    so the label + bound + count fits in the remaining panel width; at the
+    full bar width the text ran past the panel edge.
+    """
     x0 = SIDE_PANEL_LEGEND_X
     y0 = SIDE_PANEL_LEGEND_Y
-    width = SIDE_PANEL_LEGEND_WIDTH
+    width = LEGEND_SWATCH_WIDTH
     height = SIDE_PANEL_LEGEND_HEIGHT
     step = height / len(entries)
     for i, (label, colour, sub) in enumerate(entries):
