@@ -1,4 +1,6 @@
+import hashlib
 import os
+import pickle
 from io import BytesIO
 from pathlib import Path
 from urllib.request import HTTPError, Request, URLError, urlopen
@@ -114,13 +116,7 @@ def add_kecamatan_overlay(ax):
         if not shp_file.exists():
             continue
 
-        reader = shpreader.Reader(str(shp_file))
-        for record in reader.records():
-            geometry = record.geometry
-            if geometry is None:
-                continue
-
-            transformed = transform_geometry_to_mercator(geometry)
+        for transformed, label in load_transformed_geometries(shp_file, KECAMATAN_NAME_FIELD):
             if not intersects_extent(transformed.bounds, extent):
                 continue
 
@@ -135,11 +131,9 @@ def add_kecamatan_overlay(ax):
                     zorder=KECAMATAN_BOUNDARY_ZORDER,
                 )
 
-            if SHOW_KECAMATAN_LABELS:
-                label = str(record.attributes.get(KECAMATAN_NAME_FIELD, "")).strip()
-                if label:
-                    point = transformed.representative_point()
-                    label_candidates.append((transformed.area, point.x, point.y, label))
+            if SHOW_KECAMATAN_LABELS and label:
+                point = transformed.representative_point()
+                label_candidates.append((transformed.area, point.x, point.y, label))
 
     if SHOW_KECAMATAN_LABELS:
         add_non_overlapping_kecamatan_labels(ax, label_candidates)
@@ -154,13 +148,7 @@ def add_kelurahan_overlay(ax):
         if not shp_file.exists():
             continue
 
-        reader = shpreader.Reader(str(shp_file))
-        for record in reader.records():
-            geometry = record.geometry
-            if geometry is None:
-                continue
-
-            transformed = transform_geometry_to_mercator(geometry)
+        for transformed, _label in load_transformed_geometries(shp_file):
             if not intersects_extent(transformed.bounds, extent):
                 continue
 
@@ -276,11 +264,92 @@ def point_distance_px(a, b):
     return float(np.hypot(a[0] - b[0], a[1] - b[1]))
 
 
+# One shared EPSG:4326 -> EPSG:3857 transformer: constructing one per geometry
+# (as the old transform_geometry_to_mercator did) wasted most of the overlay
+# time on repeated pyproj setup.
+_MERCATOR_TRANSFORMER = Transformer.from_proj("epsg:4326", "epsg:3857", always_xy=True)
+
+
 def transform_geometry_to_mercator(geometry):
     from shapely.ops import transform as shapely_transform
 
-    transformer = Transformer.from_proj("epsg:4326", "epsg:3857", always_xy=True)
-    return shapely_transform(transformer.transform, geometry)
+    return shapely_transform(_MERCATOR_TRANSFORMER.transform, geometry)
+
+
+def _geometry_cache_path(shp_file):
+    digest = hashlib.sha256(str(shp_file).encode("utf-8")).hexdigest()[:16]
+    return GEOMETRY_CACHE_DIR / f"{shp_file.stem}-{digest}.pkl"
+
+
+def _geometry_cache_key(shp_file):
+    stat = shp_file.stat()
+    return {
+        "version": GEOMETRY_CACHE_VERSION,
+        "path": str(shp_file),
+        "mtime_ns": stat.st_mtime_ns,
+        "size": stat.st_size,
+    }
+
+
+def _load_geometry_cache(cache_file, key):
+    try:
+        with open(cache_file, "rb") as fh:
+            payload = pickle.load(fh)
+    except (OSError, pickle.PickleError, EOFError, ValueError):
+        return None
+    if not isinstance(payload, dict) or payload.get("key") != key:
+        return None
+    items = payload.get("items")
+    if not isinstance(items, list):
+        return None
+    return items
+
+
+def _save_geometry_cache(cache_file, key, items):
+    try:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file = cache_file.with_suffix(".tmp.pkl")
+        with open(tmp_file, "wb") as fh:
+            pickle.dump({"key": key, "items": items}, fh, protocol=5)
+        os.replace(tmp_file, cache_file)
+    except OSError:
+        pass
+
+
+def load_transformed_geometries(shp_file, name_field=None):
+    """Return [(transformed_geometry, label_or_None), ...] for a shapefile.
+
+    Transformed (EPSG:3857) geometries are cached on disk keyed on the
+    shapefile's path + mtime + size, so repeat renders skip the shapefile
+    parse + per-polygon Mercator transform. Any cache failure (missing,
+    stale, corrupt, unwritable) falls back to direct computation.
+    """
+    items = None
+    cache_file = None
+    key = None
+    if GEOMETRY_CACHE_ENABLED:
+        try:
+            key = _geometry_cache_key(shp_file)
+            cache_file = _geometry_cache_path(shp_file)
+            items = _load_geometry_cache(cache_file, key)
+        except OSError:
+            items = None
+            cache_file = None
+            key = None
+    if items is None:
+        items = []
+        reader = shpreader.Reader(str(shp_file))
+        for record in reader.records():
+            geometry = record.geometry
+            if geometry is None:
+                continue
+            label = None
+            if name_field is not None:
+                label = str(record.attributes.get(name_field, "")).strip() or None
+            items.append((transform_geometry_to_mercator(geometry), label))
+        if cache_file is not None and key is not None:
+            _save_geometry_cache(cache_file, key, items)
+    return items
 
 
 def intersects_extent(bounds, extent):

@@ -293,6 +293,13 @@ BASEMAP_TILE_PROVIDER = "MapTiler Satellite"
 BASEMAP_TILE_URL = os.getenv("MAPTILER_TILE_URL", "")
 BASEMAP_TILE_ZOOM = 10
 BASEMAP_TILE_CACHE_DIR = Path(os.getenv("BASEMAP_TILE_CACHE_DIR", "cache/basemap"))
+# Overlay geometry cache: transformed (EPSG:3857) kecamatan/kelurahan polygons.
+# Re-reading + re-transforming the shapefiles costs ~40 s per render; the cache
+# stores the transformed geometries once and reloads them. Keyed on shapefile
+# path + mtime + size + version, so an edited shapefile rebuilds automatically.
+GEOMETRY_CACHE_DIR = Path(os.getenv("GEOMETRY_CACHE_DIR", "cache/geometry"))
+GEOMETRY_CACHE_VERSION = 1
+GEOMETRY_CACHE_ENABLED = os.getenv("GEOMETRY_CACHE_ENABLED", "true").lower() in ("1", "true", "yes")
 BASEMAP_TILE_USER_AGENT = "BMKG-Cilacap-Radar-CMAX/1.0"
 BASEMAP_TILE_INTERPOLATION = "bilinear"
 # Attribution required by the tile provider (audit F-08).
