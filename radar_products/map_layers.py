@@ -136,7 +136,41 @@ def add_kecamatan_overlay(ax):
                 label_candidates.append((transformed.area, point.x, point.y, label))
 
     if SHOW_KECAMATAN_LABELS:
-        add_non_overlapping_kecamatan_labels(ax, label_candidates)
+        ordered = order_kecamatan_label_candidates(label_candidates)
+        placed_labels, state = add_non_overlapping_kecamatan_labels(ax, ordered)
+        pinned = [c for c in label_candidates if c[3] in KECAMATAN_LABEL_PINNED]
+        fallback = pinned_label_fallback(pinned, placed_labels)
+        if fallback is not None:
+            label, fx, fy = fallback
+            add_non_overlapping_kecamatan_labels(ax, [(0.0, fx, fy, label)], state)
+
+
+def order_kecamatan_label_candidates(candidates):
+    """Pinned labels first (in KECAMATAN_LABEL_PINNED order), then the rest
+    largest-area first. Small urban kecamatan lose the area race and would
+    otherwise never be labelled."""
+    pinned = [c for c in candidates if c[3] in KECAMATAN_LABEL_PINNED]
+    pinned.sort(key=lambda c: KECAMATAN_LABEL_PINNED.index(c[3]))
+    rest = [c for c in candidates if c[3] not in KECAMATAN_LABEL_PINNED]
+    rest.sort(reverse=True)
+    return pinned + rest
+
+
+def pinned_label_fallback(pinned_candidates, placed_labels):
+    """If none of the pinned names got placed (they cluster within a few km
+    and collide with each other), return (label, x, y) for one city label
+    at their centroid, else None."""
+    if not pinned_candidates:
+        return None
+    if any(label in placed_labels for _, _, _, label in pinned_candidates):
+        return None
+    xs = [c[1] for c in pinned_candidates]
+    ys = [c[2] for c in pinned_candidates]
+    return (
+        KECAMATAN_LABEL_PINNED_FALLBACK,
+        sum(xs) / len(xs),
+        sum(ys) / len(ys),
+    )
 
 
 def add_kelurahan_overlay(ax):
@@ -175,12 +209,20 @@ def kecamatan_shp_files():
     return KECAMATAN_SHP_FILES
 
 
-def add_non_overlapping_kecamatan_labels(ax, candidates):
+def add_non_overlapping_kecamatan_labels(ax, candidates, state=None):
+    """Place labels from pre-ordered candidates, skipping any that would
+    collide with an already placed label or exceed KECAMATAN_LABEL_MAX_COUNT.
+
+    Returns (placed_labels, state); pass ``state`` back in to place a
+    fallback label afterwards under the same collision rules.
+    """
     axes_bbox = ax.get_window_extent()
-    placed_bboxes = []
-    placed_points = []
-    grid_counts = {}
-    for _, x, y, label in sorted(candidates, reverse=True):
+    if state is None:
+        placed_bboxes, placed_points, grid_counts = [], [], {}
+    else:
+        placed_bboxes, placed_points, grid_counts = state
+    placed_labels = []
+    for _, x, y, label in candidates:
         if len(placed_bboxes) >= KECAMATAN_LABEL_MAX_COUNT:
             break
 
@@ -201,27 +243,33 @@ def add_non_overlapping_kecamatan_labels(ax, candidates):
         placed_bboxes.append(bbox)
         placed_points.append(center)
         grid_counts[grid_key] = grid_counts.get(grid_key, 0) + 1
-        text = ax.text(
-            x,
-            y,
-            label,
-            transform=ccrs.Mercator.GOOGLE,
-            ha="center",
-            va="center",
-            fontsize=KECAMATAN_LABEL_FONT_SIZE,
-            color=KECAMATAN_LABEL_COLOR,
-            alpha=KECAMATAN_LABEL_ALPHA,
-            zorder=KECAMATAN_LABEL_ZORDER,
-        )
-        text.set_path_effects(
-            [
-                path_effects.Stroke(
-                    linewidth=KECAMATAN_LABEL_OUTLINE_WIDTH,
-                    foreground=KECAMATAN_LABEL_OUTLINE_COLOR,
-                ),
-                path_effects.Normal(),
-            ]
-        )
+        placed_labels.append(label)
+        _draw_kecamatan_label(ax, x, y, label)
+    return placed_labels, (placed_bboxes, placed_points, grid_counts)
+
+
+def _draw_kecamatan_label(ax, x, y, label):
+    text = ax.text(
+        x,
+        y,
+        label,
+        transform=ccrs.Mercator.GOOGLE,
+        ha="center",
+        va="center",
+        fontsize=KECAMATAN_LABEL_FONT_SIZE,
+        color=KECAMATAN_LABEL_COLOR,
+        alpha=KECAMATAN_LABEL_ALPHA,
+        zorder=KECAMATAN_LABEL_ZORDER,
+    )
+    text.set_path_effects(
+        [
+            path_effects.Stroke(
+                linewidth=KECAMATAN_LABEL_OUTLINE_WIDTH,
+                foreground=KECAMATAN_LABEL_OUTLINE_COLOR,
+            ),
+            path_effects.Normal(),
+        ]
+    )
 
 
 def estimate_text_bbox_px(center, label, figure_dpi):

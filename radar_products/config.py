@@ -54,6 +54,19 @@ KECAMATAN_LABEL_MIN_DISTANCE_PX = 24
 KECAMATAN_LABEL_MAX_COUNT = 150
 KECAMATAN_LABEL_GRID_CELL_PX = 20
 KECAMATAN_LABEL_MAX_PER_GRID_CELL = 1
+# Small urban kecamatan that must always be labelled first. They lose the
+# largest-area-first race (Purwokerto's four are ~10x smaller than their
+# neighbours) and would otherwise never appear on the map.
+KECAMATAN_LABEL_PINNED = (
+    "Purwokerto Barat",
+    "Purwokerto Timur",
+    "Purwokerto Selatan",
+    "Purwokerto Utara",
+)
+# If none of the pinned names can be placed (they cluster within a few km
+# and collide with each other), fall back to one city label at their
+# centroid.
+KECAMATAN_LABEL_PINNED_FALLBACK = "Purwokerto"
 KECAMATAN_BOUNDARY_COLOR = "white"
 KECAMATAN_BOUNDARY_LINEWIDTH = 0.6
 KECAMATAN_BOUNDARY_ALPHA = 0.55

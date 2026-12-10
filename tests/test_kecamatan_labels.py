@@ -11,7 +11,14 @@ from radar_products.config import (
     KECAMATAN_LABEL_FONT_SIZE,
     KECAMATAN_LABEL_OUTLINE_COLOR,
     KECAMATAN_LABEL_OUTLINE_WIDTH,
+    KECAMATAN_LABEL_PINNED,
+    KECAMATAN_LABEL_PINNED_FALLBACK,
     SHOW_KECAMATAN_BOUNDARIES,
+)
+from radar_products.map_layers import (
+    add_non_overlapping_kecamatan_labels,
+    order_kecamatan_label_candidates,
+    pinned_label_fallback,
 )
 
 
@@ -35,3 +42,77 @@ def test_kecamatan_boundaries_visible_over_satellite():
     assert KECAMATAN_BOUNDARY_ALPHA >= 0.5
     # Light lines on dark satellite imagery.
     assert _luminance(KECAMATAN_BOUNDARY_COLOR) > 0.8
+
+
+def test_pinned_labels_are_the_purwokerto_kecamatan():
+    assert KECAMATAN_LABEL_PINNED == (
+        "Purwokerto Barat",
+        "Purwokerto Timur",
+        "Purwokerto Selatan",
+        "Purwokerto Utara",
+    )
+    assert KECAMATAN_LABEL_PINNED_FALLBACK == "Purwokerto"
+
+
+def test_order_kecamatan_label_candidates_pinned_first():
+    candidates = [
+        (10.0, 0.0, 0.0, "Cilongok"),
+        (0.001, 1.0, 1.0, "Purwokerto Utara"),
+        (5.0, 2.0, 2.0, "Sumbang"),
+    ]
+    ordered = order_kecamatan_label_candidates(candidates)
+    assert [c[3] for c in ordered] == ["Purwokerto Utara", "Cilongok", "Sumbang"]
+
+
+def test_pinned_label_fallback_centroid():
+    pinned = [
+        (0.001, 0.0, 0.0, "Purwokerto Barat"),
+        (0.001, 2.0, 2.0, "Purwokerto Timur"),
+    ]
+    assert pinned_label_fallback(pinned, []) == ("Purwokerto", 1.0, 1.0)
+    # One pinned name placed is enough: no fallback.
+    assert pinned_label_fallback(pinned, ["Purwokerto Barat"]) is None
+    assert pinned_label_fallback([], []) is None
+
+
+def test_pinned_small_label_survives_label_cap(monkeypatch):
+    """A tiny pinned label must be placed even when the label cap would
+    otherwise drop it: without pinning it sorts last (smallest area) and
+    the cap cuts it off."""
+    import cartopy.crs as ccrs
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from radar_products import map_layers
+
+    monkeypatch.setattr(map_layers, "KECAMATAN_LABEL_MAX_COUNT", 5)
+    mercator = ccrs.Mercator.GOOGLE
+    cx, cy = mercator.transform_point(109.036642, -7.63541, ccrs.PlateCarree())
+
+    big = []
+    for i in range(10):
+        big.append((10.0 - 0.1 * i, cx - 70_000 + i * 7_368, cy - 50_000, f"Big{i}"))
+    pinned = (0.001, cx + 60_000, cy + 45_000, "Purwokerto Utara")
+    candidates = big + [pinned]
+
+    fig = plt.figure(figsize=(10.8, 19.2), dpi=100)
+    ax = fig.add_subplot(1, 1, 1, projection=mercator)
+    ax.set_xlim(cx - 80_000, cx + 80_000)
+    ax.set_ylim(cy - 60_000, cy + 60_000)
+    fig.canvas.draw()
+    ordered = order_kecamatan_label_candidates(candidates)
+    placed, _ = add_non_overlapping_kecamatan_labels(ax, ordered)
+    assert "Purwokerto Utara" in placed
+    plt.close(fig)
+
+    # Negative control: raw largest-area-first order drops the pinned label.
+    fig = plt.figure(figsize=(10.8, 19.2), dpi=100)
+    ax = fig.add_subplot(1, 1, 1, projection=mercator)
+    ax.set_xlim(cx - 80_000, cx + 80_000)
+    ax.set_ylim(cy - 60_000, cy + 60_000)
+    fig.canvas.draw()
+    placed_raw, _ = add_non_overlapping_kecamatan_labels(ax, sorted(candidates, reverse=True))
+    assert "Purwokerto Utara" not in placed_raw
+    plt.close(fig)
