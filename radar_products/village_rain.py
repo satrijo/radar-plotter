@@ -134,7 +134,7 @@ def score_villages(records, lon_grid, lat_grid, coarse_max, coarse_mean,
 
 
 def format_whatsapp_report(rows, scan_label, rain_dbz=RAIN_DBZ_DEFAULT,
-                           total_in_domain=None):
+                           total_in_domain=None, observed=None):
     """WhatsApp-ready report, grouped kabupaten -> kecamatan -> kelurahan."""
     raining = [r for r in rows if r["raining"]]
     by_kab = defaultdict(lambda: defaultdict(list))
@@ -146,7 +146,12 @@ def format_whatsapp_report(rows, scan_label, rain_dbz=RAIN_DBZ_DEFAULT,
         f"Hujan = max >= {rain_dbz:g} dBZ di dalam batas kelurahan. "
         f"{len(raining)} kelurahan hujan"
     )
-    if total_in_domain:
+    if observed:
+        header += f" dari {observed} kelurahan teramati"
+        if total_in_domain:
+            header += f" (shapefile domain: {total_in_domain})"
+        header += "."
+    elif total_in_domain:
         header += f" dari {total_in_domain} di domain."
     else:
         header += "."

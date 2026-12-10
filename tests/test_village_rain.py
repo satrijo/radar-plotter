@@ -81,3 +81,14 @@ def test_format_whatsapp_report_groups_by_kabupaten():
     assert "K1 (2): A (lebat 45), B (ringan 25)" in text
     # Village C does not rain, so its kecamatan must not be listed.
     assert "K2" not in text
+
+
+def test_format_whatsapp_report_observed_count():
+    rows = [
+        {"kelurahan": "A", "kecamatan": "K1", "kabupaten": "Banyumas",
+         "provinsi": "Jawa Tengah", "n_cells": 9, "max_dbz": 45.0,
+         "mean_dbz": 30.0, "coverage": 0.5, "category": "lebat", "raining": True},
+    ]
+    text = format_whatsapp_report(rows, "label", total_in_domain=4000, observed=566)
+    assert "1 kelurahan hujan dari 566 kelurahan teramati" in text
+    assert "shapefile domain: 4000" in text

@@ -77,7 +77,8 @@ def main():
                           coarse_max, coarse_mean, args.threshold)
     label = scan_label_wib(radar_data["time_label"])
     report = format_whatsapp_report(rows, label, args.threshold,
-                                    total_in_domain=len(records))
+                                    total_in_domain=len(records),
+                                    observed=len(rows))
     args.output_dir.mkdir(parents=True, exist_ok=True)
     stem = args.input.name.split(".")[0]
     json_path = args.output_dir / f"rain_by_village_{stem}.json"
