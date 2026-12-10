@@ -145,6 +145,42 @@ def add_kecamatan_overlay(ax):
         add_non_overlapping_kecamatan_labels(ax, label_candidates)
 
 
+def add_kelurahan_overlay(ax):
+    if not SHOW_KELURAHAN_BOUNDARIES:
+        return
+
+    extent = ax.get_extent(ccrs.Mercator.GOOGLE)
+    for shp_file in kelurahan_shp_files():
+        if not shp_file.exists():
+            continue
+
+        reader = shpreader.Reader(str(shp_file))
+        for record in reader.records():
+            geometry = record.geometry
+            if geometry is None:
+                continue
+
+            transformed = transform_geometry_to_mercator(geometry)
+            if not intersects_extent(transformed.bounds, extent):
+                continue
+
+            ax.add_geometries(
+                [transformed],
+                crs=ccrs.Mercator.GOOGLE,
+                facecolor="none",
+                edgecolor=KELURAHAN_BOUNDARY_COLOR,
+                linewidth=KELURAHAN_BOUNDARY_LINEWIDTH,
+                alpha=KELURAHAN_BOUNDARY_ALPHA,
+                zorder=KELURAHAN_BOUNDARY_ZORDER,
+            )
+
+
+def kelurahan_shp_files():
+    if isinstance(KELURAHAN_SHP_FILES, (str, os.PathLike)):
+        return [KELURAHAN_SHP_FILES]
+    return KELURAHAN_SHP_FILES
+
+
 def kecamatan_shp_files():
     if isinstance(KECAMATAN_SHP_FILES, (str, os.PathLike)):
         return [KECAMATAN_SHP_FILES]

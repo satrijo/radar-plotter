@@ -154,7 +154,7 @@ from radar_products.qc import (
     resample_qc_flags_to_grid,
 )
 from radar_products.field_specs import apply_field_spec, make_field_colormap
-from radar_products.map_layers import add_basemap_tiles, add_kecamatan_overlay, add_map_guides, add_osm_attribution
+from radar_products.map_layers import add_basemap_tiles, add_kecamatan_overlay, add_kelurahan_overlay, add_map_guides, add_osm_attribution
 from radar_products.annotations import (
     add_side_panel,
     draw_product_legend,
@@ -247,6 +247,7 @@ def render_elevation_frame(slice_data):
 
     draw_map_base(ax)
     add_kecamatan_overlay(ax)
+    add_kelurahan_overlay(ax)
     ax.imshow(
         display_field,
         origin="lower",
@@ -310,6 +311,7 @@ def plot_product(product_data, output_file, beam_blockage=None):
 
     draw_map_base(ax)
     add_kecamatan_overlay(ax)
+    add_kelurahan_overlay(ax)
     ax.imshow(
         display_field,
         origin="lower",
