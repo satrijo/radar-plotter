@@ -61,7 +61,9 @@ from radar_products.plotting import set_centered_extent
 RADAR_LON = 109.036642
 RADAR_LAT = -7.63541
 DISPLAY_RANGE_X_M = 80_000
-DISPLAY_RANGE_Y_M = 60_000
+DISPLAY_RANGE_Y_M = 90_000  # 160x180 km: a taller slice so the map fills
+# the 9:16 frame instead of floating in a landscape band (the old 160x120
+# extent left wide white bands above and below the map).
 
 STORY_FIGSIZE = (10.8, 19.2)  # inches at 100 dpi -> 1080x1920
 STORY_DPI = 100
@@ -70,9 +72,9 @@ STORY_DPI = 100
 # subplots_adjust left 0.04 / right 0.99 / top 0.94 / bottom 0.05; the story
 # keeps the same near-full-bleed map, with a slim header above and the
 # side-panel content in a bottom panel instead of a right-hand panel.
-STORY_HEADER_RECT = (0.03, 0.885, 0.94, 0.105)
-STORY_MAP_RECT = (0.03, 0.135, 0.96, 0.735)
-STORY_PANEL_RECT = (0.03, 0.02, 0.94, 0.11)
+STORY_HEADER_RECT = (0.03, 0.905, 0.94, 0.06)
+STORY_MAP_RECT = (0.03, 0.265, 0.96, 0.607)
+STORY_PANEL_RECT = (0.03, 0.055, 0.94, 0.18)
 
 HEADER_TITLE_FONT_SIZE = 20
 HEADER_SUBTITLE_FONT_SIZE = 13
@@ -145,7 +147,7 @@ def plot_story_map(json_path, output_path):
         ha="left", va="top", transform=header_ax.transAxes,
     )
     header_ax.text(
-        0.0, 0.52,
+        0.0, 0.45,
         f"Radar Cilacap  •  {meta['scan']}  •  "
         f"{n_raining} kelurahan hujan dari {n_obs} teramati",
         fontsize=HEADER_SUBTITLE_FONT_SIZE, color="#444444",
@@ -210,27 +212,31 @@ def plot_story_map(json_path, output_path):
         fontsize=PANEL_HEADER_FONT_SIZE, fontweight="bold", color="#111111",
         ha="center", va="top", transform=panel_ax.transAxes,
     )
+    panel_ax.text(
+        0.0, 0.76, "Intensitas hujan (inti 0,5 km, core dBZ)",
+        fontsize=LEGEND_LABEL_FONT_SIZE + 0.5, fontweight="bold", color="#111111",
+        ha="left", va="top", transform=panel_ax.transAxes,
+    )
     entries = legend_entries(counts, n_dry)
     col_w = 0.99 / len(entries)
     for i, (label, colour, sub) in enumerate(entries):
         x = 0.005 + i * col_w
         marker = "□" if label == "Di luar pantauan" else "■"
         panel_ax.text(
-            x, 0.66, marker, fontsize=LEGEND_SWATCH_FONT_SIZE, color=colour,
+            x, 0.54, marker, fontsize=LEGEND_SWATCH_FONT_SIZE, color=colour,
             ha="left", va="top", transform=panel_ax.transAxes,
         )
         panel_ax.text(
-            x, 0.40, label, fontsize=LEGEND_LABEL_FONT_SIZE, color="#222222",
+            x, 0.33, label, fontsize=LEGEND_LABEL_FONT_SIZE, color="#222222",
             ha="left", va="top", transform=panel_ax.transAxes,
         )
         panel_ax.text(
-            x, 0.18, sub, fontsize=LEGEND_LABEL_FONT_SIZE - 1, color="#666666",
+            x, 0.12, sub, fontsize=LEGEND_LABEL_FONT_SIZE - 1, color="#666666",
             ha="left", va="top", transform=panel_ax.transAxes,
         )
     panel_ax.text(
-        0.0, 0.02,
-        "Intensitas hujan (inti 0,5 km, core dBZ). Snapshot 10 menit • "
-        "bukan curah hujan terukur (mm/jam). "
+        0.0, 0.0,
+        "Snapshot 10 menit • bukan curah hujan terukur (mm/jam). "
         f"Sektor SE rawan RFI (az 75–175°): {meta['se_sector_raining_villages']} kelurahan hujan.",
         fontsize=STATS_FONT_SIZE, color="#666666",
         ha="left", va="top", transform=panel_ax.transAxes,
