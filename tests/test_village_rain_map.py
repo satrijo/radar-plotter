@@ -1,4 +1,5 @@
-"""Tests for scripts.plot_village_rain_map tier colours (no radar data)."""
+"""Tests for scripts.plot_village_rain_map tier colours, side-panel rows
+and CMAX/CAPPI template parity (no radar data)."""
 
 import sys
 from pathlib import Path
@@ -6,11 +7,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from plot_village_rain_map import (
-    STORY_HEADER_RECT,
-    STORY_MAP_RECT,
-    STORY_PANEL_RECT,
+    DISPLAY_RANGE_X_M,
+    DISPLAY_RANGE_Y_M,
+    OUTPUT_DPI,
     legend_entries,
+    panel_rows,
     tier_for,
+)
+from radar_products.config import (
+    CMAX_IMAGE_DPI,
+    PLOT_RANGE_X_KM,
+    PLOT_RANGE_Y_KM,
 )
 
 
@@ -48,13 +55,26 @@ def test_legend_entries_order_and_counts():
     assert entries[6][2] == "tanpa data radar"
 
 
-def test_story_layout_map_dominant_and_stacked():
-    # CMAX/CAPPI-style layout: slim header above the map, map dominant and
-    # nearly full-bleed, bottom panel below it; the three rects must not
-    # overlap and must stay inside the figure.
-    for rect in (STORY_HEADER_RECT, STORY_MAP_RECT, STORY_PANEL_RECT):
-        x, y, w, h = rect
-        assert 0 <= x and 0 <= y and x + w <= 1 and y + h <= 1
-    assert STORY_HEADER_RECT[1] >= STORY_MAP_RECT[1] + STORY_MAP_RECT[3]
-    assert STORY_MAP_RECT[1] >= STORY_PANEL_RECT[1] + STORY_PANEL_RECT[3]
-    assert STORY_MAP_RECT[3] > STORY_HEADER_RECT[3] + STORY_PANEL_RECT[3]
+def test_village_map_uses_cmax_template():
+    # Same ratio, extent and resolution as the CMAX/CAPPI plots: the map is
+    # not a 9:16 story frame, it is the standard 13x8 in / 300 dpi figure
+    # over the same 160x120 km extent.
+    assert DISPLAY_RANGE_X_M == PLOT_RANGE_X_KM * 1000
+    assert DISPLAY_RANGE_Y_M == PLOT_RANGE_Y_KM * 1000
+    assert OUTPUT_DPI == CMAX_IMAGE_DPI
+
+
+def test_panel_rows_carry_scan_and_counts():
+    meta = {
+        "scan": "10 Des 2026 17:50 UTC / 00:50 WIB",
+        "raining_villages": 2,
+        "observable_villages": 2177,
+        "se_sector_raining_villages": 0,
+    }
+    rows = dict(panel_rows(meta))
+    assert rows["Product"] == "Hujan per kelurahan / CAPPI 1,5 km"
+    assert rows["Scan"] == meta["scan"]
+    assert rows["Kelurahan hujan"] == "2 dari 2177 teramati"
+    assert rows["Sektor SE RFI"] == "0 kelurahan hujan (az 75-175°)"
+    assert rows["Intensitas"] == "inti 0,5 km, core dBZ"
+    assert "bukan curah hujan terukur" in rows["Snapshot"]
