@@ -67,6 +67,16 @@ KECAMATAN_LABEL_PINNED = (
 # and collide with each other), fall back to one city label at their
 # centroid.
 KECAMATAN_LABEL_PINNED_FALLBACK = "Purwokerto"
+# Pixel offsets applied to pinned labels so all four can be placed: their
+# representative points sit ~23 px apart on the story map while each name
+# is ~80 px wide, so without spreading they collide and all but one drop.
+# (dx, dy) in display pixels, away from the cluster centre.
+KECAMATAN_LABEL_PINNED_OFFSETS_PX = {
+    "Purwokerto Barat": (-45, 0),
+    "Purwokerto Timur": (45, 0),
+    "Purwokerto Utara": (0, 12),
+    "Purwokerto Selatan": (0, -12),
+}
 KECAMATAN_BOUNDARY_COLOR = "white"
 KECAMATAN_BOUNDARY_LINEWIDTH = 0.6
 KECAMATAN_BOUNDARY_ALPHA = 0.55

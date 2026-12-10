@@ -75,6 +75,61 @@ def test_pinned_label_fallback_centroid():
     assert pinned_label_fallback([], []) is None
 
 
+def test_pinned_offsets_place_all_four_clustered_labels(monkeypatch):
+    """The four Purwokerto representative points sit ~23 px apart while each
+    name is ~80 px wide, so without the pinned offsets all but one collide
+    and drop. With offsets, all four must be placed."""
+    import cartopy.crs as ccrs
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from radar_products import map_layers
+
+    mercator = ccrs.Mercator.GOOGLE
+    cx, cy = mercator.transform_point(109.036642, -7.63541, ccrs.PlateCarree())
+    fig = plt.figure(figsize=(10.8, 19.2), dpi=100)
+    ax = fig.add_subplot(1, 1, 1, projection=mercator)
+    ax.set_xlim(cx - 80_000, cx + 80_000)
+    ax.set_ylim(cy - 90_000, cy + 90_000)
+    fig.canvas.draw()
+    bbox = ax.get_window_extent()
+    cx0, cy0 = bbox.x0 + bbox.width / 2, bbox.y0 + bbox.height / 2
+    # Cluster centres as measured on the story render (px from cluster centre).
+    centers = {
+        "Purwokerto Barat": (cx0, cy0),
+        "Purwokerto Timur": (cx0 + 23, cy0 + 1),
+        "Purwokerto Selatan": (cx0 + 20, cy0 - 22),
+        "Purwokerto Utara": (cx0 + 17, cy0 + 17),
+    }
+    candidates = []
+    for label, (px, py) in centers.items():
+        x, y = ax.transData.inverted().transform((px, py))
+        candidates.append((0.001, float(x), float(y), label))
+    ordered = order_kecamatan_label_candidates(candidates)
+    shifted = [
+        (area, *map_layers._apply_pinned_offset(ax, x, y, label), label)
+        for area, x, y, label in ordered
+    ]
+    placed, _ = add_non_overlapping_kecamatan_labels(ax, shifted)
+    assert set(placed) == set(centers)
+    plt.close(fig)
+
+    # Negative control: without offsets, the cluster collides and at least
+    # one name drops.
+    fig = plt.figure(figsize=(10.8, 19.2), dpi=100)
+    ax = fig.add_subplot(1, 1, 1, projection=mercator)
+    ax.set_xlim(cx - 80_000, cx + 80_000)
+    ax.set_ylim(cy - 90_000, cy + 90_000)
+    fig.canvas.draw()
+    placed_raw, _ = add_non_overlapping_kecamatan_labels(
+        ax, order_kecamatan_label_candidates(candidates)
+    )
+    assert len(placed_raw) < len(centers)
+    plt.close(fig)
+
+
 def test_pinned_small_label_survives_label_cap(monkeypatch):
     """A tiny pinned label must be placed even when the label cap would
     otherwise drop it: without pinning it sorts last (smallest area) and

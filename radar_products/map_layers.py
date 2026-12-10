@@ -137,12 +137,28 @@ def add_kecamatan_overlay(ax):
 
     if SHOW_KECAMATAN_LABELS:
         ordered = order_kecamatan_label_candidates(label_candidates)
-        placed_labels, state = add_non_overlapping_kecamatan_labels(ax, ordered)
         pinned = [c for c in label_candidates if c[3] in KECAMATAN_LABEL_PINNED]
+        shifted = [
+            (area, *_apply_pinned_offset(ax, x, y, label), label)
+            for area, x, y, label in ordered
+        ]
+        placed_labels, state = add_non_overlapping_kecamatan_labels(ax, shifted)
         fallback = pinned_label_fallback(pinned, placed_labels)
         if fallback is not None:
             label, fx, fy = fallback
             add_non_overlapping_kecamatan_labels(ax, [(0.0, fx, fy, label)], state)
+
+
+def _apply_pinned_offset(ax, x, y, label):
+    """Shift a pinned label's anchor by KECAMATAN_LABEL_PINNED_OFFSETS_PX
+    (display pixels, converted back to data coordinates). Returns (x, y)
+    unchanged for labels without an offset."""
+    dx, dy = KECAMATAN_LABEL_PINNED_OFFSETS_PX.get(label, (0, 0))
+    if dx == 0 and dy == 0:
+        return x, y
+    cx, cy = ax.transData.transform((x, y))
+    ix, iy = ax.transData.inverted().transform((cx + dx, cy + dy))
+    return float(ix), float(iy)
 
 
 def order_kecamatan_label_candidates(candidates):
