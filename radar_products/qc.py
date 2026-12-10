@@ -640,8 +640,8 @@ def apply_quality_control(slice_data_list, source_path, thresholds=None, radar_a
 
         if th["sector_ap_enabled"] and sector_triggered \
                 and elev <= th["sector_ap_max_elevation_deg"]:
-            # Sea-AP sector: fires only on a ducting scan, only inside
-            # the sector and below 3 km beam height, only on gates with
+            # SE-sector rule: fires only on a low-SQI scan, only inside
+            # the sector and below 4 km beam height, only on gates with
             # a polarimetric defect, and never where rain is verified
             # aloft.  Real marine rain (high RhoHV/SQI, vertical extent)
             # passes all three guards.

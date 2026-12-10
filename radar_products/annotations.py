@@ -85,11 +85,16 @@ def qc_label(product_data):
     share = (removed / total * 100.0) if total else 0.0
     label = f"mask applied (SQI/RhoHV/ZDR); {removed} gates removed ({share:.1f}%)"
     if report.get("sector_ap_triggered"):
+        # Label corrected 10 Dec 2026: the evening SE-sector signal is
+        # the 132 deg RFI, not sea-surface ducting (diagnosis reversed
+        # 9 Dec 2026, see emitter-hunt-summary.md). The label is
+        # cause-neutral on purpose: the trigger fires on low sector SQI
+        # whatever the cause on that scan.
         med = report.get("sector_ap_median_sqi_05deg")
         if med is not None and np.isfinite(med):
-            label += f"; sea-AP ducting (med SQI {med:.2f})"
+            label += f"; SE-sector QC (med SQI {med:.2f})"
         else:
-            label += "; sea-AP ducting"
+            label += "; SE-sector QC"
     return label
 
 

@@ -157,10 +157,20 @@ QC_NEAR_RADAR_RING_MAX_HEIGHT_KM = 2.0
 QC_SECTOR_AP_AZIMUTH_MIN_DEG = 75.0
 QC_SECTOR_AP_AZIMUTH_MAX_DEG = 175.0
 QC_SECTOR_AP_MAX_ELEVATION_DEG = 2.5
-QC_SECTOR_AP_MAX_HEIGHT_KM = 3.0
-# Ducting trigger: median SQI of valid gates in the sector at 0.5 deg.
-# Verified 8 Dec 2026: 0.59-0.66 on normal scans, 0.19 on ducting scans
+# 3.0 -> 4.0 km on 10 Dec 2026: on the 2.2 deg sweep the 3.0 km cap cut
+# off at r = 70.11 km, and the 132 deg evening RFI leaked past it into
+# CMAX as tangential blue dashes (r = 70-79 km, 8 Dec 11:40 UTC; r =
+# 64-90 km, 9 Dec 15:30/16:30 UTC). 4.0 km covers the 2.2 deg sweep to
+# r ~= 92 km while staying below the tropical melting layer (~4.5 km),
+# so the bright band is not newly exposed to this rule. Guards
+# unchanged: per-scan trigger, polarimetric defect, dBZ < 30, aloft
+# rain veto.
+QC_SECTOR_AP_MAX_HEIGHT_KM = 4.0
+# Sector trigger: median SQI of valid gates in the sector at 0.5 deg.
+# Verified 8 Dec 2026: 0.59-0.66 on normal scans, 0.19 on RFI scans
 # (10:40/10:50/11:00 UTC), so 0.45 separates them with wide margin.
+# (Wording corrected 10 Dec 2026: the evening signal is the 132 deg
+# RFI, not sea-surface ducting -- see emitter-hunt-summary.md.)
 QC_SECTOR_AP_TRIGGER_SQI_MEDIAN = 0.45
 QC_SECTOR_AP_SQI_MAX = 0.45
 QC_SECTOR_AP_RHOHV_MAX = 0.88

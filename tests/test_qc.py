@@ -340,6 +340,56 @@ def test_sector_ap_aloft_veto_protects_rain(monkeypatch, tmp_path):
     assert not np.ma.is_masked(out[1]["field"][20, 50])
 
 
+def test_sector_ap_height_cap_covers_rfi_range(monkeypatch, tmp_path):
+    """Regression (10 Dec 2026): the 132 deg evening RFI leaked into CMAX
+    as tangential blue dashes at r = 70-79 km on the 2.2 deg sweep
+    (8 Dec 11:40 UTC), because the old 3.0 km height cap cut off at
+    r = 70.11 km. With the cap at 4.0 km the 2.2 deg beam stays covered
+    to r ~= 92 km, so AP-like gates at r = 74-76 km (beam ~3.2 km) must
+    be removed, while gates at r = 99-101 km (beam ~4.4 km) stay above
+    the cap and survive."""
+    n_az, n_rng = 121, 1100  # az 60-180 deg, range 0-110 km
+    zdr = np.zeros((n_az, n_rng))
+    # 0.5 deg: trigger on (in-sector median SQI 0.20).
+    sqi_05 = np.full((n_az, n_rng), 0.90)
+    sqi_05[15:101, :] = 0.20
+    rho_05 = np.full((n_az, n_rng), 0.98)
+    dbz_05 = np.full((n_az, n_rng), 15.0)
+    # 2.2 deg: clean background, AP-like blocks at 74-76 km and 99-101 km.
+    sqi_22 = np.full((n_az, n_rng), 0.90)
+    rho_22 = np.full((n_az, n_rng), 0.98)
+    dbz_22 = np.full((n_az, n_rng), 15.0)
+    sqi_22[15:101, 740:761] = 0.35
+    rho_22[15:101, 740:761] = 0.85
+    sqi_22[15:101, 990:1011] = 0.35
+    rho_22[15:101, 990:1011] = 0.85
+    # 3.3 deg aloft: clean (dBZ 5), so the rain veto never fires.
+    sqi_33 = np.full((n_az, n_rng), 0.90)
+    rho_33 = np.full((n_az, n_rng), 0.98)
+    dbz_33 = np.full((n_az, n_rng), 5.0)
+
+    monkeypatch.setattr(qc, "load_companion_slices", _fake_companions_for({
+        0.5: (sqi_05, rho_05, zdr),
+        2.2: (sqi_22, rho_22, zdr),
+        3.3: (sqi_33, rho_33, zdr),
+    }))
+    monkeypatch.setattr(qc, "companion_paths", lambda path: {})
+
+    slices = [
+        _slice_with_geometry(dbz_05, elevation=0.5, azimuth_start=60.0),
+        _slice_with_geometry(dbz_22, elevation=2.2, azimuth_start=60.0),
+        _slice_with_geometry(dbz_33, elevation=3.3, azimuth_start=60.0),
+    ]
+    out, report = qc.apply_quality_control(slices, tmp_path / "x.vol.nc4")
+
+    assert report["sector_ap_triggered"] is True
+    counts_22 = report["sweeps"][1]
+    # Only the 74-76 km block (86 rows x 21 cols) is inside the cap.
+    assert counts_22["removed_sector_ap"] == 86 * 21
+    assert np.ma.is_masked(out[1]["field"][50, 750])   # r = 75 km, ~3.2 km
+    assert not np.ma.is_masked(out[1]["field"][50, 1000])  # r = 100 km, ~4.4 km
+
+
 def test_qc_flags_bitmask_and_unique_counts(monkeypatch, tmp_path):
     """Per-gate uint16 qc_flags and unique_removed_* counters stay exact and
     backward-compatible with the raw removed_* match counts."""

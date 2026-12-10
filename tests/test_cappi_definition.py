@@ -36,10 +36,13 @@ def test_cmax_definition_warns_not_surface_rain():
     definition = product_data["product_definition"]
     assert "NOT surface rain" in definition
     assert "0-25 km" in definition
+    assert "bright band" in definition
     wrapped = wrap_text(definition, SIDE_PANEL_VALUE_WRAP_WIDTH)
     assert wrapped.count("\n") + 1 <= 3
 
-    # Ducting badge reflects the actual per-scan median from the QC report.
+    # Sector-QC badge reflects the actual per-scan median from the QC report.
+    # (Label renamed 10 Dec 2026: the evening signal is the 132 deg RFI,
+    # not sea-surface ducting.)
     duct_1050 = qc_label({
         "quality_control": {
             "mask_applied": True,
@@ -49,7 +52,7 @@ def test_cmax_definition_warns_not_surface_rain():
             "sector_ap_median_sqi_05deg": 0.188,
         }
     })
-    assert "sea-AP ducting" in duct_1050
+    assert "SE-sector QC" in duct_1050
     assert "0.19" in duct_1050
 
     duct_1420 = qc_label({
@@ -61,7 +64,7 @@ def test_cmax_definition_warns_not_surface_rain():
             "sector_ap_median_sqi_05deg": 0.315,
         }
     })
-    assert "sea-AP ducting" in duct_1420
+    assert "SE-sector QC" in duct_1420
     assert "0.32" in duct_1420
 
     normal = qc_label({
@@ -73,7 +76,7 @@ def test_cmax_definition_warns_not_surface_rain():
             "sector_ap_median_sqi_05deg": 0.62,
         }
     })
-    assert "sea-AP ducting" not in normal
+    assert "SE-sector QC" not in normal
 
     # Peak label makes pre-smooth vs display-filter gap explicit.
     assert format_peak_value({"peak_raw": 58.65, "peak_display": 57.60}, "dBZ") == "58.65 dBZ (raw; map 57.60)"

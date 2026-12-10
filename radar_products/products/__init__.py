@@ -30,7 +30,7 @@ def finalize_product(product_data, product_type):
             "vendor_prebuilt": ("CMAX (vendor prebuilt)", "vendor prebuilt CMAX product -- aggregation and filtering by vendor"),
             "maximum_over_elevations": (
                 "CMAX" if reflectivity else f"MAX {field_name}",
-                "column max across elevations (0-25 km; NOT surface rain)"
+                "column max (0-25 km; incl. bright band & aloft echo; NOT surface rain)"
                 if reflectivity
                 else f"maximum {field_name} across elevations",
             ),
