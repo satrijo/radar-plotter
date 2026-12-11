@@ -384,3 +384,49 @@ def test_pinned_small_label_survives_label_cap(monkeypatch):
     placed_raw, _ = add_non_overlapping_kecamatan_labels(ax, sorted(candidates, reverse=True))
     assert "Purwokerto Utara" not in placed_raw
     plt.close(fig)
+
+
+def test_kecamatan_overlay_without_boundaries_keeps_labels(monkeypatch):
+    """show_boundaries=False (village-rain map) drops the boundary lines
+    but keeps the labels with their anchor dots; the default keeps them."""
+    import cartopy.crs as ccrs
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from shapely.geometry import box
+
+    from radar_products import map_layers
+
+    mercator = ccrs.Mercator.GOOGLE
+    cx, cy = mercator.transform_point(109.036642, -7.63541, ccrs.PlateCarree())
+    monkeypatch.setattr(
+        map_layers,
+        "load_dissolved_kecamatan_geometries",
+        lambda shp_file: [(box(cx - 1000, cy - 1000, cx + 1000, cy + 1000), "Testkecamatan")],
+    )
+
+    def _axes():
+        fig = plt.figure(figsize=(10.8, 19.2), dpi=100)
+        ax = fig.add_subplot(1, 1, 1, projection=mercator)
+        ax.set_xlim(cx - 80_000, cx + 80_000)
+        ax.set_ylim(cy - 90_000, cy + 90_000)
+        fig.canvas.draw()
+        return fig, ax
+
+    fig, ax = _axes()
+    map_layers.add_kecamatan_overlay(
+        ax, dark_labels=True, boundaries_from_kelurahan=True, show_boundaries=False
+    )
+    assert "Testkecamatan" in [t.get_text() for t in ax.texts]
+    # No boundary geometry was added; the dot is a line marker, not a collection.
+    assert len(ax.collections) == 0
+    dots = [ln for ln in ax.lines if ln.get_marker() == "o"]
+    assert len(dots) == 1
+    plt.close(fig)
+
+    fig, ax = _axes()
+    map_layers.add_kecamatan_overlay(ax, dark_labels=True, boundaries_from_kelurahan=True)
+    assert "Testkecamatan" in [t.get_text() for t in ax.texts]
+    assert len(ax.collections) == 1
+    plt.close(fig)

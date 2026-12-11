@@ -107,15 +107,21 @@ def add_osm_attribution(ax):
     )
 
 
-def add_kecamatan_overlay(ax, dark_labels=False, boundaries_from_kelurahan=False):
+def add_kecamatan_overlay(
+    ax, dark_labels=False, boundaries_from_kelurahan=False, show_boundaries=True
+):
     """Draw kecamatan boundaries + labels. ``dark_labels`` inverts the label
     colours (dark text, white halo) for light backgrounds such as the
     village-rain choropleth; the default white text + dark halo is for the
     dark satellite basemap of CMAX/CAPPI. ``boundaries_from_kelurahan``
     dissolves the GADM kelurahan polygons into kecamatan boundaries instead
     of using the WADMPR file, so the lines follow the village edges and the
-    basemap coastline instead of cutting through them."""
-    if not SHOW_KECAMATAN_LABELS and not SHOW_KECAMATAN_BOUNDARIES:
+    basemap coastline instead of cutting through them. show_boundaries
+    turns the boundary lines off for a single call (labels stay); the
+    village-rain map uses it because the GADM coastline sits up to ~1.3 km
+    inland of the Esri shoreline on the west coast, so the lines read as
+    wrong against the basemap."""
+    if not SHOW_KECAMATAN_LABELS and not (SHOW_KECAMATAN_BOUNDARIES and show_boundaries):
         return
 
     extent = ax.get_extent(ccrs.Mercator.GOOGLE)
@@ -139,7 +145,7 @@ def add_kecamatan_overlay(ax, dark_labels=False, boundaries_from_kelurahan=False
         if not intersects_extent(transformed.bounds, extent):
             continue
 
-        if SHOW_KECAMATAN_BOUNDARIES:
+        if SHOW_KECAMATAN_BOUNDARIES and show_boundaries:
             ax.add_geometries(
                 [transformed],
                 crs=ccrs.Mercator.GOOGLE,
