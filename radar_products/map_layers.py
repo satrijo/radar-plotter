@@ -16,6 +16,7 @@ import matplotlib.patheffects as path_effects
 from PIL import Image
 import numpy as np
 from pyproj import Geod, Transformer
+from shapely.ops import unary_union
 
 from radar_products.config import *  # noqa: F403
 
@@ -106,39 +107,52 @@ def add_osm_attribution(ax):
     )
 
 
-def add_kecamatan_overlay(ax, dark_labels=False):
+def add_kecamatan_overlay(ax, dark_labels=False, boundaries_from_kelurahan=False):
     """Draw kecamatan boundaries + labels. ``dark_labels`` inverts the label
     colours (dark text, white halo) for light backgrounds such as the
     village-rain choropleth; the default white text + dark halo is for the
-    dark satellite basemap of CMAX/CAPPI."""
+    dark satellite basemap of CMAX/CAPPI. ``boundaries_from_kelurahan``
+    dissolves the GADM kelurahan polygons into kecamatan boundaries instead
+    of using the WADMPR file, so the lines follow the village edges and the
+    basemap coastline instead of cutting through them."""
     if not SHOW_KECAMATAN_LABELS and not SHOW_KECAMATAN_BOUNDARIES:
         return
 
     extent = ax.get_extent(ccrs.Mercator.GOOGLE)
     label_candidates = []
     bcolor, blw, balpha = _kecamatan_boundary_style(dark_labels)
-    for shp_file in kecamatan_shp_files():
-        if not shp_file.exists():
+    sources = []
+    if boundaries_from_kelurahan:
+        for shp_file in kelurahan_shp_files():
+            if not shp_file.exists():
+                continue
+            sources.extend(load_dissolved_kecamatan_geometries(shp_file))
+    else:
+        for shp_file in kecamatan_shp_files():
+            if not shp_file.exists():
+                continue
+            sources.extend(
+                load_transformed_geometries(shp_file, KECAMATAN_NAME_FIELD)
+            )
+
+    for transformed, label in sources:
+        if not intersects_extent(transformed.bounds, extent):
             continue
 
-        for transformed, label in load_transformed_geometries(shp_file, KECAMATAN_NAME_FIELD):
-            if not intersects_extent(transformed.bounds, extent):
-                continue
+        if SHOW_KECAMATAN_BOUNDARIES:
+            ax.add_geometries(
+                [transformed],
+                crs=ccrs.Mercator.GOOGLE,
+                facecolor="none",
+                edgecolor=bcolor,
+                linewidth=blw,
+                alpha=balpha,
+                zorder=KECAMATAN_BOUNDARY_ZORDER,
+            )
 
-            if SHOW_KECAMATAN_BOUNDARIES:
-                ax.add_geometries(
-                    [transformed],
-                    crs=ccrs.Mercator.GOOGLE,
-                    facecolor="none",
-                    edgecolor=bcolor,
-                    linewidth=blw,
-                    alpha=balpha,
-                    zorder=KECAMATAN_BOUNDARY_ZORDER,
-                )
-
-            if SHOW_KECAMATAN_LABELS and label:
-                point = transformed.representative_point()
-                label_candidates.append((transformed.area, point.x, point.y, label))
+        if SHOW_KECAMATAN_LABELS and label:
+            point = transformed.representative_point()
+            label_candidates.append((transformed.area, point.x, point.y, label))
 
     if SHOW_KECAMATAN_LABELS:
         ordered = order_kecamatan_label_candidates(label_candidates)
@@ -507,6 +521,70 @@ def load_transformed_geometries(shp_file, name_field=None):
             if name_field is not None:
                 label = str(record.attributes.get(name_field, "")).strip() or None
             items.append((transform_geometry_to_mercator(geometry), label))
+        if cache_file is not None and key is not None:
+            _save_geometry_cache(cache_file, key, items)
+    return items
+
+
+# GADM level-4 fields that carry the kecamatan a village belongs to.
+GADM_KABUPATEN_FIELD = "NAME_2"
+GADM_KECAMATAN_FIELD = "NAME_3"
+
+# GADM spellings that differ from the administrative name used elsewhere.
+DISSOLVED_KECAMATAN_LABEL_FIXES = {"Kampunglaut": "Kampung Laut"}
+
+
+def _dissolved_kecamatan_cache_path(shp_file):
+    digest = hashlib.sha256(str(shp_file).encode("utf-8")).hexdigest()[:16]
+    return GEOMETRY_CACHE_DIR / f"{shp_file.stem}-{digest}-dissolved-kecamatan.pkl"
+
+
+def load_dissolved_kecamatan_geometries(shp_file):
+    """Return [(dissolved_geometry, kecamatan_label), ...] for a GADM
+    level-4 (kelurahan) shapefile, dissolving the villages of each
+    kecamatan into one polygon.
+
+    The WADMPR kecamatan file and the GADM kelurahan file are different
+    datasets: their shared borders disagree by up to ~3 km (Cilacap
+    Selatan, Kawunganten), so a WADMPR boundary cuts through villages and
+    misses the basemap coastline. Dissolving the villages makes the
+    kecamatan line follow the kelurahan edges exactly, and the coastline
+    follow the same shoreline the village fills already match. Cached on
+    disk like load_transformed_geometries; any cache failure falls back
+    to direct computation.
+    """
+    items = None
+    cache_file = None
+    key = None
+    if GEOMETRY_CACHE_ENABLED:
+        try:
+            key = _geometry_cache_key(shp_file)
+            cache_file = _dissolved_kecamatan_cache_path(shp_file)
+            items = _load_geometry_cache(cache_file, key)
+        except OSError:
+            items = None
+            cache_file = None
+            key = None
+    if items is None:
+        groups = {}
+        reader = shpreader.Reader(str(shp_file))
+        for record in reader.records():
+            geometry = record.geometry
+            if geometry is None:
+                continue
+            attrs = record.attributes
+            kab = str(attrs.get(GADM_KABUPATEN_FIELD, "")).strip()
+            kec = str(attrs.get(GADM_KECAMATAN_FIELD, "")).strip()
+            if not kec:
+                continue
+            label = DISSOLVED_KECAMATAN_LABEL_FIXES.get(kec, kec)
+            groups.setdefault((kab, label), []).append(
+                transform_geometry_to_mercator(geometry)
+            )
+        items = [
+            (unary_union(geoms), label)
+            for (kab, label), geoms in sorted(groups.items())
+        ]
         if cache_file is not None and key is not None:
             _save_geometry_cache(cache_file, key, items)
     return items

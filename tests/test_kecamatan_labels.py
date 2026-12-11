@@ -77,6 +77,79 @@ def test_pinned_label_fallback_centroid():
     assert pinned_label_fallback([], []) is None
 
 
+def test_dissolved_kecamatan_boundaries(monkeypatch, tmp_path):
+    """Dissolving the GADM villages of each kecamatan must give the same
+    kecamatan the WADMPR file has (same names, similar area), so the
+    village map can draw its kecamatan lines from the villages instead of
+    from the disagreeing WADMPR dataset."""
+    import cartopy.crs as ccrs
+    import matplotlib
+
+    matplotlib.use("Agg")
+
+    from radar_products import map_layers
+    from radar_products.config import KECAMATAN_NAME_FIELD
+
+    monkeypatch.setattr(map_layers, "GEOMETRY_CACHE_DIR", tmp_path)
+    kelurahan_file = map_layers.kelurahan_shp_files()[0]
+    dissolved = map_layers.load_dissolved_kecamatan_geometries(kelurahan_file)
+    labels = [label for _, label in dissolved]
+    assert "Kampung Laut" in labels  # GADM spells it "Kampunglaut"
+    assert "Purwokerto Barat" in labels
+    assert "Cilacap Selatan" in labels
+    assert len(dissolved) > 100
+
+    # The dissolve must give the same kecamatan, not garbage: the dissolved
+    # polygon must contain ~all of the WADMPR polygon (same place), even
+    # though the areas differ by ~10% — that difference IS the bug being
+    # fixed: WADMPR draws the coastline inland, missing coastal land that
+    # the villages and the basemap show as land.
+    dissolved_geom = next(
+        geom for geom, label in dissolved if label == "Cilacap Selatan"
+    )
+    # WADMPR spells it "Cilacap selatan", lowercase second word.
+    wadmpr = dict(
+        (label, geom)
+        for geom, label in map_layers.load_transformed_geometries(
+            map_layers.kecamatan_shp_files()[0], KECAMATAN_NAME_FIELD
+        )
+    )
+    wadmpr_geom = wadmpr["Cilacap selatan"]
+    wadmpr_area = wadmpr_geom.area
+    dissolved_area = dissolved_geom.area
+    assert abs(dissolved_area - wadmpr_area) / wadmpr_area < 0.15
+    assert dissolved_geom.intersection(wadmpr_geom).area / wadmpr_area > 0.95
+
+
+def test_village_map_overlay_uses_dissolved_boundaries(monkeypatch):
+    """boundaries_from_kelurahan=True must draw the dissolved geometries,
+    not the WADMPR file."""
+    import cartopy.crs as ccrs
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from shapely.geometry import box
+
+    from radar_products import map_layers
+
+    mercator = ccrs.Mercator.GOOGLE
+    cx, cy = mercator.transform_point(109.036642, -7.63541, ccrs.PlateCarree())
+    monkeypatch.setattr(
+        map_layers,
+        "load_dissolved_kecamatan_geometries",
+        lambda shp_file: [(box(cx - 1000, cy - 1000, cx + 1000, cy + 1000), "Testkecamatan")],
+    )
+    fig = plt.figure(figsize=(10.8, 19.2), dpi=100)
+    ax = fig.add_subplot(1, 1, 1, projection=mercator)
+    ax.set_xlim(cx - 80_000, cx + 80_000)
+    ax.set_ylim(cy - 90_000, cy + 90_000)
+    fig.canvas.draw()
+    map_layers.add_kecamatan_overlay(ax, dark_labels=True, boundaries_from_kelurahan=True)
+    assert "Testkecamatan" in [t.get_text() for t in ax.texts]
+    plt.close(fig)
+
+
 def test_kecamatan_label_dot_marks_the_anchor():
     """Every placed label gets a dot at its kecamatan's representative
     point, with the text sitting above the dot so the dot stays visible
