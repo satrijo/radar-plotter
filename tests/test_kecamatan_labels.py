@@ -75,6 +75,54 @@ def test_pinned_label_fallback_centroid():
     assert pinned_label_fallback([], []) is None
 
 
+def test_dark_kecamatan_labels_invert_colours():
+    """On a light background (village choropleth) the labels must be dark
+    text with a white halo; the default is white text with a dark halo for
+    the dark satellite basemap of CMAX/CAPPI."""
+    import cartopy.crs as ccrs
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from radar_products import map_layers
+
+    fig = plt.figure()
+    ax = fig.add_subplot(1, 1, 1, projection=ccrs.Mercator.GOOGLE)
+    map_layers._draw_kecamatan_label(ax, 0, 0, "Gelap", dark_labels=True)
+    dark_text = ax.texts[-1]
+    assert dark_text.get_color() == map_layers.KECAMATAN_LABEL_OUTLINE_COLOR
+    assert dark_text.get_path_effects()[0]._gc.get("foreground") == "white"
+    map_layers._draw_kecamatan_label(ax, 0, 0, "Terang")
+    light_text = ax.texts[-1]
+    assert light_text.get_color() == map_layers.KECAMATAN_LABEL_COLOR
+    assert (
+        light_text.get_path_effects()[0]._gc.get("foreground")
+        == map_layers.KECAMATAN_LABEL_OUTLINE_COLOR
+    )
+    plt.close(fig)
+
+
+def test_range_ring_labels_can_be_hidden():
+    """The village map hides the ring labels (their white boxes sit due east
+    of the radar and occlude kecamatan labels); CMAX/CAPPI keep all three."""
+    import cartopy.crs as ccrs
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from radar_products.map_layers import add_range_rings
+
+    fig = plt.figure()
+    ax = fig.add_subplot(1, 1, 1, projection=ccrs.Mercator.GOOGLE)
+    add_range_rings(ax, 109.036642, -7.63541, show_labels=False)
+    assert len(ax.texts) == 0
+    add_range_rings(ax, 109.036642, -7.63541)
+    assert [t.get_text() for t in ax.texts] == ["25 km", "50 km", "75 km"]
+    plt.close(fig)
+
+
 def test_pinned_offsets_place_all_four_clustered_labels(monkeypatch):
     """The four Purwokerto representative points sit ~23 px apart while each
     name is ~80 px wide, so without the pinned offsets all but one collide

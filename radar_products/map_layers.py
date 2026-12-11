@@ -106,7 +106,11 @@ def add_osm_attribution(ax):
     )
 
 
-def add_kecamatan_overlay(ax):
+def add_kecamatan_overlay(ax, dark_labels=False):
+    """Draw kecamatan boundaries + labels. ``dark_labels`` inverts the label
+    colours (dark text, white halo) for light backgrounds such as the
+    village-rain choropleth; the default white text + dark halo is for the
+    dark satellite basemap of CMAX/CAPPI."""
     if not SHOW_KECAMATAN_LABELS and not SHOW_KECAMATAN_BOUNDARIES:
         return
 
@@ -142,11 +146,15 @@ def add_kecamatan_overlay(ax):
             (area, *_apply_pinned_offset(ax, x, y, label), label)
             for area, x, y, label in ordered
         ]
-        placed_labels, state = add_non_overlapping_kecamatan_labels(ax, shifted)
+        placed_labels, state = add_non_overlapping_kecamatan_labels(
+            ax, shifted, dark_labels=dark_labels
+        )
         fallback = pinned_label_fallback(pinned, placed_labels)
         if fallback is not None:
             label, fx, fy = fallback
-            add_non_overlapping_kecamatan_labels(ax, [(0.0, fx, fy, label)], state)
+            add_non_overlapping_kecamatan_labels(
+                ax, [(0.0, fx, fy, label)], state, dark_labels=dark_labels
+            )
 
 
 def _apply_pinned_offset(ax, x, y, label):
@@ -225,7 +233,7 @@ def kecamatan_shp_files():
     return KECAMATAN_SHP_FILES
 
 
-def add_non_overlapping_kecamatan_labels(ax, candidates, state=None):
+def add_non_overlapping_kecamatan_labels(ax, candidates, state=None, dark_labels=False):
     """Place labels from pre-ordered candidates, skipping any that would
     collide with an already placed label or exceed KECAMATAN_LABEL_MAX_COUNT.
 
@@ -260,11 +268,15 @@ def add_non_overlapping_kecamatan_labels(ax, candidates, state=None):
         placed_points.append(center)
         grid_counts[grid_key] = grid_counts.get(grid_key, 0) + 1
         placed_labels.append(label)
-        _draw_kecamatan_label(ax, x, y, label)
+        _draw_kecamatan_label(ax, x, y, label, dark_labels=dark_labels)
     return placed_labels, (placed_bboxes, placed_points, grid_counts)
 
 
-def _draw_kecamatan_label(ax, x, y, label):
+def _draw_kecamatan_label(ax, x, y, label, dark_labels=False):
+    # Dark labels invert the colours: dark text with a white halo, so the
+    # names stay readable on the light choropleth instead of reading black.
+    text_color = KECAMATAN_LABEL_OUTLINE_COLOR if dark_labels else KECAMATAN_LABEL_COLOR
+    halo_color = "white" if dark_labels else KECAMATAN_LABEL_OUTLINE_COLOR
     text = ax.text(
         x,
         y,
@@ -273,7 +285,7 @@ def _draw_kecamatan_label(ax, x, y, label):
         ha="center",
         va="center",
         fontsize=KECAMATAN_LABEL_FONT_SIZE,
-        color=KECAMATAN_LABEL_COLOR,
+        color=text_color,
         alpha=KECAMATAN_LABEL_ALPHA,
         zorder=KECAMATAN_LABEL_ZORDER,
     )
@@ -281,7 +293,7 @@ def _draw_kecamatan_label(ax, x, y, label):
         [
             path_effects.Stroke(
                 linewidth=KECAMATAN_LABEL_OUTLINE_WIDTH,
-                foreground=KECAMATAN_LABEL_OUTLINE_COLOR,
+                foreground=halo_color,
             ),
             path_effects.Normal(),
         ]
@@ -427,7 +439,7 @@ def intersects_extent(bounds, extent):
     )
 
 
-def add_map_guides(ax, radar_lon, radar_lat):
+def add_map_guides(ax, radar_lon, radar_lat, show_range_ring_labels=True):
     plate_carree = ccrs.PlateCarree()
     gridlines = ax.gridlines(
         crs=plate_carree,
@@ -456,11 +468,11 @@ def add_map_guides(ax, radar_lon, radar_lat):
         zorder=RADAR_MARKER_ZORDER,
     )
     if SHOW_RANGE_RINGS:
-        add_range_rings(ax, radar_lon, radar_lat)
+        add_range_rings(ax, radar_lon, radar_lat, show_labels=show_range_ring_labels)
     add_scale_bar(ax)
 
 
-def add_range_rings(ax, radar_lon, radar_lat):
+def add_range_rings(ax, radar_lon, radar_lat, show_labels=True):
     geod = Geod(ellps="WGS84")
     bearings = np.linspace(0, 360, 145)
     for radius_km in RANGE_RING_RADII_KM:
@@ -479,6 +491,11 @@ def add_range_rings(ax, radar_lon, radar_lat):
             linestyle=":",
             zorder=RADAR_MARKER_ZORDER - 1,
         )
+        # Ring labels sit due east of the radar, where they occlude kecamatan
+        # labels on the village map; callers there pass show_labels=False
+        # (the scale bar still gives the distance reference).
+        if not show_labels:
+            continue
         label_lon, label_lat, _ = geod.fwd(radar_lon, radar_lat, 90, radius_km * 1000.0)
         ax.text(
             label_lon, label_lat, f"{radius_km:g} km",
