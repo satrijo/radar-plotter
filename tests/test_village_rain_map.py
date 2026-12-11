@@ -57,6 +57,34 @@ def test_legend_entries_order_and_counts():
     assert entries[6][2] == "tanpa data"
 
 
+def test_unmonitored_villages_are_hatched_not_hollow():
+    """The cone-of-silence villages (Tritih Lor, Sumingkir) read as a black
+    block when drawn hollow over the dark satellite basemap, so the
+    'Di luar pantauan' bucket gets a white face + grey diagonal hatch,
+    in the choropleth and in the legend swatch."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from plot_village_rain_map import (
+        UNMONITORED_FACE,
+        UNMONITORED_HATCH,
+        draw_tier_legend,
+        legend_entries,
+    )
+
+    assert UNMONITORED_FACE == "white"
+    assert UNMONITORED_HATCH == "///"
+    fig = plt.figure()
+    panel_ax = fig.add_subplot(1, 1, 1)
+    draw_tier_legend(panel_ax, legend_entries({"Ekstrem": 1}, 10))
+    swatch = panel_ax.patches[-1]  # last entry is "Di luar pantauan"
+    assert swatch.get_hatch() == "///"
+    assert swatch.get_facecolor()[:3] == (1.0, 1.0, 1.0)
+    plt.close(fig)
+
+
 def test_legend_swatch_narrower_than_cmax_colour_bar():
     # The swatch must leave room for the label + bound + count in the
     # side panel; at the full CMAX bar width the text ran past the edge.

@@ -96,6 +96,12 @@ TIERS = (
 )
 DRY_COLOR = "#D5DBDB"
 UNMONITORED_EDGE = "#9AA3AB"
+# Unmonitored villages are hatched, not hollow: the cone-of-silence pair
+# (Tritih Lor, Sumingkir, right at the radar) read as a black block when
+# drawn hollow over the dark satellite basemap. White face + grey diagonal
+# hatch keeps them visibly "no data" without the dark hole.
+UNMONITORED_FACE = "white"
+UNMONITORED_HATCH = "///"
 
 
 def tier_for(core_dbz, raining):
@@ -163,12 +169,13 @@ def draw_tier_legend(panel_ax, entries):
     for i, (label, colour, sub) in enumerate(entries):
         y = y0 + height - (i + 1) * step
         if label == "Di luar pantauan":
-            # Hollow swatch, as the choropleth draws unmonitored villages.
+            # Hatched swatch, as the choropleth draws unmonitored villages.
             panel_ax.add_patch(
                 Rectangle(
                     (x0, y), width, step,
                     transform=panel_ax.transAxes,
-                    facecolor="none", edgecolor=colour,
+                    facecolor=UNMONITORED_FACE, edgecolor=colour,
+                    hatch=UNMONITORED_HATCH,
                     zorder=SIDE_PANEL_LEGEND_ZORDER,
                 )
             )
@@ -215,14 +222,21 @@ def plot_village_rain_map(json_path, output_path):
             face = colour
             edge = "white"
             lw = 0.4
+            hatch = None
         else:
-            label, face, edge, lw = "Di luar pantauan", "none", UNMONITORED_EDGE, 0.3
-        by_bucket.setdefault((label, face, edge, lw), []).append(record.geometry)
+            label, face, edge, lw, hatch = (
+                "Di luar pantauan",
+                UNMONITORED_FACE,
+                UNMONITORED_EDGE,
+                0.3,
+                UNMONITORED_HATCH,
+            )
+        by_bucket.setdefault((label, face, edge, lw, hatch), []).append(record.geometry)
 
-    for (label, face, edge, lw), geoms in by_bucket.items():
+    for (label, face, edge, lw, hatch), geoms in by_bucket.items():
         map_ax.add_geometries(
             geoms, ccrs.PlateCarree(),
-            facecolor=face, edgecolor=edge, linewidth=lw,
+            facecolor=face, edgecolor=edge, linewidth=lw, hatch=hatch,
         )
     # Dark labels (dark text, white halo) for the light choropleth, and no
     # range-ring labels: their white boxes sit due east of the radar and
