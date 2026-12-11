@@ -96,6 +96,10 @@ TIERS = (
 )
 DRY_COLOR = "#D5DBDB"
 UNMONITORED_EDGE = "#9AA3AB"
+# Kelurahan edges share one medium grey, so they read against the light
+# dry fill and the tier fills alike, and stand apart from the dark, thick
+# kecamatan boundaries drawn by add_kecamatan_overlay(dark_labels=True).
+POLYGON_EDGE_COLOR = "#9AA3AB"
 # Unmonitored villages are hatched, not hollow: the cone-of-silence pair
 # (Tritih Lor, Sumingkir, right at the radar) read as a black block when
 # drawn hollow over the dark satellite basemap. White face + grey diagonal
@@ -220,7 +224,7 @@ def plot_village_rain_map(json_path, output_path):
         if key in lookup:
             label, colour = lookup[key]
             face = colour
-            edge = "white"
+            edge = POLYGON_EDGE_COLOR
             lw = 0.4
             hatch = None
         else:

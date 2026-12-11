@@ -116,6 +116,7 @@ def add_kecamatan_overlay(ax, dark_labels=False):
 
     extent = ax.get_extent(ccrs.Mercator.GOOGLE)
     label_candidates = []
+    bcolor, blw, balpha = _kecamatan_boundary_style(dark_labels)
     for shp_file in kecamatan_shp_files():
         if not shp_file.exists():
             continue
@@ -129,9 +130,9 @@ def add_kecamatan_overlay(ax, dark_labels=False):
                     [transformed],
                     crs=ccrs.Mercator.GOOGLE,
                     facecolor="none",
-                    edgecolor=KECAMATAN_BOUNDARY_COLOR,
-                    linewidth=KECAMATAN_BOUNDARY_LINEWIDTH,
-                    alpha=KECAMATAN_BOUNDARY_ALPHA,
+                    edgecolor=bcolor,
+                    linewidth=blw,
+                    alpha=balpha,
                     zorder=KECAMATAN_BOUNDARY_ZORDER,
                 )
 
@@ -142,10 +143,13 @@ def add_kecamatan_overlay(ax, dark_labels=False):
     if SHOW_KECAMATAN_LABELS:
         ordered = order_kecamatan_label_candidates(label_candidates)
         pinned = [c for c in label_candidates if c[3] in KECAMATAN_LABEL_PINNED]
-        shifted = [
-            (area, *_apply_pinned_offset(ax, x, y, label), label)
-            for area, x, y, label in ordered
-        ]
+        # Keep the true representative point as the dot anchor: the label
+        # position is the pinned offset, the anchor is where the name
+        # actually points.
+        shifted = []
+        for area, x, y, label in ordered:
+            lx, ly = _apply_pinned_offset(ax, x, y, label)
+            shifted.append((area, lx, ly, label, (x, y)))
         placed_labels, state = add_non_overlapping_kecamatan_labels(
             ax, shifted, dark_labels=dark_labels
         )
@@ -155,6 +159,24 @@ def add_kecamatan_overlay(ax, dark_labels=False):
             add_non_overlapping_kecamatan_labels(
                 ax, [(0.0, fx, fy, label)], state, dark_labels=dark_labels
             )
+
+
+def _kecamatan_boundary_style(dark_labels=False):
+    """Boundary style for the background: dark, thick lines on light
+    backgrounds (village choropleth) so they read against the light-grey
+    dry fill and stand apart from the thin grey kelurahan lines; light,
+    thin lines on the dark satellite basemap of CMAX/CAPPI."""
+    if dark_labels:
+        return (
+            KECAMATAN_BOUNDARY_DARK_COLOR,
+            KECAMATAN_BOUNDARY_DARK_LINEWIDTH,
+            KECAMATAN_BOUNDARY_DARK_ALPHA,
+        )
+    return (
+        KECAMATAN_BOUNDARY_COLOR,
+        KECAMATAN_BOUNDARY_LINEWIDTH,
+        KECAMATAN_BOUNDARY_ALPHA,
+    )
 
 
 def _apply_pinned_offset(ax, x, y, label):
@@ -237,6 +259,13 @@ def add_non_overlapping_kecamatan_labels(ax, candidates, state=None, dark_labels
     """Place labels from pre-ordered candidates, skipping any that would
     collide with an already placed label or exceed KECAMATAN_LABEL_MAX_COUNT.
 
+    Candidates are (area, x, y, label) tuples, or (area, x, y, label,
+    anchor) where anchor is the true representative point and (x, y) is
+    the (possibly offset) label position. Each placed label gets a dot at
+    its anchor, with the text sitting above the dot so the dot stays
+    visible; a leader line ties the dot to the text when the label was
+    pushed further than KECAMATAN_LABEL_LEADER_MIN_PX from its anchor.
+
     Returns (placed_labels, state); pass ``state`` back in to place a
     fallback label afterwards under the same collision rules.
     """
@@ -246,30 +275,85 @@ def add_non_overlapping_kecamatan_labels(ax, candidates, state=None, dark_labels
     else:
         placed_bboxes, placed_points, grid_counts = state
     placed_labels = []
-    for _, x, y, label in candidates:
+    for cand in candidates:
+        if len(cand) > 4:
+            _, x, y, label, anchor = cand
+        else:
+            _, x, y, label = cand
+            anchor = (x, y)
         if len(placed_bboxes) >= KECAMATAN_LABEL_MAX_COUNT:
             break
 
         center = ax.transData.transform((x, y))
-        grid_key = label_grid_key(center, axes_bbox)
+        text_center = (
+            center[0],
+            center[1] + KECAMATAN_LABEL_DOT_OFFSET_PX,
+        )
+        grid_key = label_grid_key(text_center, axes_bbox)
         if grid_counts.get(grid_key, 0) >= KECAMATAN_LABEL_MAX_PER_GRID_CELL:
             continue
 
-        if any(point_distance_px(center, point) < KECAMATAN_LABEL_MIN_DISTANCE_PX for point in placed_points):
+        if any(point_distance_px(text_center, point) < KECAMATAN_LABEL_MIN_DISTANCE_PX for point in placed_points):
             continue
 
-        bbox = estimate_text_bbox_px(center, label, ax.figure.dpi)
+        bbox = estimate_text_bbox_px(text_center, label, ax.figure.dpi)
         if not bbox_inside_axes(bbox, axes_bbox):
             continue
         if any(bboxes_overlap(bbox, placed) for placed in placed_bboxes):
             continue
 
         placed_bboxes.append(bbox)
-        placed_points.append(center)
+        placed_points.append(text_center)
         grid_counts[grid_key] = grid_counts.get(grid_key, 0) + 1
         placed_labels.append(label)
-        _draw_kecamatan_label(ax, x, y, label, dark_labels=dark_labels)
+        tx, ty = ax.transData.inverted().transform(text_center)
+        # Leader first, so the text halo covers its end; the dot last, so
+        # it sits crisp on top.
+        anchor_center = ax.transData.transform(anchor)
+        if point_distance_px(anchor_center, text_center) > KECAMATAN_LABEL_LEADER_MIN_PX:
+            _draw_kecamatan_label_leader(
+                ax, anchor[0], anchor[1], tx, ty, dark_labels=dark_labels
+            )
+        _draw_kecamatan_label(ax, tx, ty, label, dark_labels=dark_labels)
+        _draw_kecamatan_label_dot(ax, anchor[0], anchor[1], dark_labels=dark_labels)
     return placed_labels, (placed_bboxes, placed_points, grid_counts)
+
+
+def _draw_kecamatan_label_dot(ax, x, y, dark_labels=False):
+    """A dot at the kecamatan's representative point, so the name can be
+    tied to its place instead of floating. Colours mirror the label: dark
+    dot + white edge on light backgrounds, white dot + dark edge on the
+    dark satellite basemap."""
+    face = KECAMATAN_LABEL_OUTLINE_COLOR if dark_labels else KECAMATAN_LABEL_COLOR
+    edge = "white" if dark_labels else KECAMATAN_LABEL_OUTLINE_COLOR
+    ax.plot(
+        [x],
+        [y],
+        marker="o",
+        markersize=KECAMATAN_LABEL_DOT_SIZE,
+        markerfacecolor=face,
+        markeredgecolor=edge,
+        markeredgewidth=0.8,
+        linestyle="None",
+        transform=ccrs.Mercator.GOOGLE,
+        zorder=KECAMATAN_LABEL_ZORDER,
+    )
+
+
+def _draw_kecamatan_label_leader(ax, x1, y1, x2, y2, dark_labels=False):
+    """Thin line from the anchor dot to the label, only when the label was
+    pushed away from its place (pinned offsets)."""
+    color = KECAMATAN_LABEL_OUTLINE_COLOR if dark_labels else KECAMATAN_LABEL_COLOR
+    ax.plot(
+        [x1, x2],
+        [y1, y2],
+        color=color,
+        linewidth=KECAMATAN_LABEL_LEADER_LINEWIDTH,
+        alpha=0.8,
+        linestyle="-",
+        transform=ccrs.Mercator.GOOGLE,
+        zorder=KECAMATAN_LABEL_ZORDER,
+    )
 
 
 def _draw_kecamatan_label(ax, x, y, label, dark_labels=False):

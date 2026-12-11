@@ -77,9 +77,28 @@ KECAMATAN_LABEL_PINNED_OFFSETS_PX = {
     "Purwokerto Utara": (0, 12),
     "Purwokerto Selatan": (0, -12),
 }
+
+# Anchor dot: every placed label gets a dot at its kecamatan's
+# representative point, so the name can be tied to its place instead of
+# floating. The text sits KECAMATAN_LABEL_DOT_OFFSET_PX above the dot so
+# the dot stays visible; a leader line is drawn only when the label was
+# pushed further than KECAMATAN_LABEL_LEADER_MIN_PX from its dot.
+KECAMATAN_LABEL_DOT_SIZE = 2.5
+KECAMATAN_LABEL_DOT_OFFSET_PX = 20
+KECAMATAN_LABEL_LEADER_LINEWIDTH = 0.6
+KECAMATAN_LABEL_LEADER_MIN_PX = 24
+
 KECAMATAN_BOUNDARY_COLOR = "white"
 KECAMATAN_BOUNDARY_LINEWIDTH = 0.6
 KECAMATAN_BOUNDARY_ALPHA = 0.55
+
+# On light backgrounds (village choropleth) the kecamatan boundary is a
+# dark, thick line, so it reads against the light-grey dry fill and stands
+# apart from the thin grey kelurahan lines. The default above stays for
+# the dark satellite basemap of CMAX/CAPPI.
+KECAMATAN_BOUNDARY_DARK_COLOR = "#202020"
+KECAMATAN_BOUNDARY_DARK_LINEWIDTH = 1.0
+KECAMATAN_BOUNDARY_DARK_ALPHA = 0.9
 SHOW_KELURAHAN_BOUNDARIES = True
 KELURAHAN_SHP_FILES = [
     Path("shp/kelurahan_jateng_jabar_diy.shp"),

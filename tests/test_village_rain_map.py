@@ -57,6 +57,19 @@ def test_legend_entries_order_and_counts():
     assert entries[6][2] == "tanpa data"
 
 
+def test_village_polygon_edges_differ_from_kecamatan_boundaries():
+    """Kelurahan edges are one medium grey, kecamatan boundaries are dark
+    and thick, so the two levels can be told apart on the choropleth."""
+    from plot_village_rain_map import POLYGON_EDGE_COLOR
+    from radar_products.config import (
+        KECAMATAN_BOUNDARY_DARK_COLOR,
+        KECAMATAN_BOUNDARY_DARK_LINEWIDTH,
+    )
+
+    assert POLYGON_EDGE_COLOR != KECAMATAN_BOUNDARY_DARK_COLOR
+    assert KECAMATAN_BOUNDARY_DARK_LINEWIDTH > 0.4
+
+
 def test_unmonitored_villages_are_hatched_not_hollow():
     """The cone-of-silence villages (Tritih Lor, Sumingkir) read as a black
     block when drawn hollow over the dark satellite basemap, so the

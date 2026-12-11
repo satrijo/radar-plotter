@@ -13,6 +13,8 @@ from radar_products.config import (
     KECAMATAN_LABEL_OUTLINE_WIDTH,
     KECAMATAN_LABEL_PINNED,
     KECAMATAN_LABEL_PINNED_FALLBACK,
+    KELURAHAN_BOUNDARY_COLOR,
+    KELURAHAN_BOUNDARY_LINEWIDTH,
     SHOW_KECAMATAN_BOUNDARIES,
 )
 from radar_products.map_layers import (
@@ -73,6 +75,96 @@ def test_pinned_label_fallback_centroid():
     # One pinned name placed is enough: no fallback.
     assert pinned_label_fallback(pinned, ["Purwokerto Barat"]) is None
     assert pinned_label_fallback([], []) is None
+
+
+def test_kecamatan_label_dot_marks_the_anchor():
+    """Every placed label gets a dot at its kecamatan's representative
+    point, with the text sitting above the dot so the dot stays visible
+    and the name can be tied to its place."""
+    import cartopy.crs as ccrs
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    mercator = ccrs.Mercator.GOOGLE
+    cx, cy = mercator.transform_point(109.036642, -7.63541, ccrs.PlateCarree())
+    fig = plt.figure(figsize=(10.8, 19.2), dpi=100)
+    ax = fig.add_subplot(1, 1, 1, projection=mercator)
+    ax.set_xlim(cx - 80_000, cx + 80_000)
+    ax.set_ylim(cy - 90_000, cy + 90_000)
+    fig.canvas.draw()
+    labels, _ = add_non_overlapping_kecamatan_labels(
+        ax, [(10.0, cx, cy, "Cilongok")]
+    )
+    assert labels == ["Cilongok"]
+    dots = [ln for ln in ax.lines if ln.get_marker() == "o"]
+    assert len(dots) == 1
+    assert float(dots[0].get_xdata()[0]) == cx
+    assert float(dots[0].get_ydata()[0]) == cy
+    # Text sits above the dot, not on top of it.
+    assert ax.texts[0].get_position()[1] > cy
+    # No leader: the label is at its anchor, the dot is just below it.
+    leaders = [
+        ln
+        for ln in ax.lines
+        if ln.get_linestyle() == "-" and ln.get_marker() in ("", "None")
+    ]
+    assert leaders == []
+    plt.close(fig)
+
+
+def test_pinned_label_gets_a_leader_line():
+    """A label pushed away from its anchor (pinned offset) gets a leader
+    line from the dot to the text; a label at its anchor does not."""
+    import cartopy.crs as ccrs
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    mercator = ccrs.Mercator.GOOGLE
+    cx, cy = mercator.transform_point(109.036642, -7.63541, ccrs.PlateCarree())
+    fig = plt.figure(figsize=(10.8, 19.2), dpi=100)
+    ax = fig.add_subplot(1, 1, 1, projection=mercator)
+    ax.set_xlim(cx - 80_000, cx + 80_000)
+    ax.set_ylim(cy - 90_000, cy + 90_000)
+    fig.canvas.draw()
+    # Label position 45 px east of its anchor (the Purwokerto Timur push).
+    width_px = ax.get_window_extent().width
+    dx_data = 45.0 * 160_000 / width_px
+    labels, _ = add_non_overlapping_kecamatan_labels(
+        ax, [(10.0, cx + dx_data, cy, "Purwokerto Timur", (cx, cy))]
+    )
+    assert labels == ["Purwokerto Timur"]
+    leaders = [
+        ln
+        for ln in ax.lines
+        if ln.get_linestyle() == "-" and ln.get_marker() in ("", "None")
+    ]
+    assert len(leaders) == 1
+    assert float(leaders[0].get_xdata()[0]) == cx
+    assert float(leaders[0].get_ydata()[0]) == cy
+    dots = [ln for ln in ax.lines if ln.get_marker() == "o"]
+    assert len(dots) == 1
+    assert float(dots[0].get_xdata()[0]) == cx
+    plt.close(fig)
+
+
+def test_kecamatan_boundary_style_differs_by_background():
+    """On the light village choropleth the kecamatan boundary is a dark,
+    thick line, so it reads against the dry fill and stands apart from the
+    thin grey kelurahan lines; on the dark basemap it stays light and thin."""
+    from radar_products.map_layers import _kecamatan_boundary_style
+
+    light = _kecamatan_boundary_style(dark_labels=True)
+    dark = _kecamatan_boundary_style(dark_labels=False)
+    assert light != dark
+    assert _luminance(light[0]) < 0.2
+    assert light[1] > dark[1]
+    assert _luminance(dark[0]) > 0.8
+    assert light[0] != KELURAHAN_BOUNDARY_COLOR
+    assert light[1] > KELURAHAN_BOUNDARY_LINEWIDTH
 
 
 def test_dark_kecamatan_labels_invert_colours():
