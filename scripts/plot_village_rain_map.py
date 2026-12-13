@@ -62,7 +62,10 @@ from radar_products.config import (
     SIDE_PANEL_VALUE_X,
     TITLE_FONT_SIZE,
 )
-from radar_products.map_layers import add_kecamatan_overlay
+from radar_products.map_layers import (
+    add_kecamatan_overlay,
+    transform_geometry_to_mercator,
+)
 from radar_products.plotting import (
     add_footer,
     add_map_guides,
@@ -239,19 +242,25 @@ def plot_village_rain_map(json_path, output_path):
                 0.3,
                 UNMONITORED_HATCH,
             )
-        by_bucket.setdefault((label, face, edge, lw, hatch), []).append(record.geometry)
+        # Transform to Mercator here, the same path the dissolved
+        # kecamatan boundaries take: drawing villages via PlateCarree
+        # interpolates edges differently and the two boundary sets
+        # visibly diverge between polygon vertices.
+        by_bucket.setdefault((label, face, edge, lw, hatch), []).append(
+            transform_geometry_to_mercator(record.geometry)
+        )
 
     for (label, face, edge, lw, hatch), geoms in by_bucket.items():
         map_ax.add_geometries(
-            geoms, ccrs.PlateCarree(),
+            geoms, ccrs.Mercator.GOOGLE,
             facecolor=face, edgecolor=edge, linewidth=lw, hatch=hatch,
         )
     # Dark labels (dark text, white halo) for the light choropleth, and no
     # range-ring labels: their white boxes sit due east of the radar and
     # occlude kecamatan labels there. CMAX/CAPPI keep the defaults.
-    # Kecamatan boundaries are off on this map: the GADM coastline sits up
-    # to ~1.3 km inland of the Esri shoreline on the west coast, so the
-    # lines read as wrong against the basemap. Labels (with dots) stay.
+    # Kecamatan boundaries dissolved from the kelurahan polygons, drawn
+    # in the same Mercator space as the villages above so the lines sit
+    # exactly on village edges.
     add_kecamatan_overlay(
         map_ax, dark_labels=True, boundaries_from_kelurahan=True
     )
