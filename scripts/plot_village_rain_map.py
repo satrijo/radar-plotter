@@ -97,9 +97,12 @@ TIERS = (
 DRY_COLOR = "#D5DBDB"
 UNMONITORED_EDGE = "#9AA3AB"
 # Kelurahan edges share one medium grey, so they read against the light
-# dry fill and the tier fills alike. They are the only boundaries on this
-# map: the kecamatan boundaries are off (see the add_kecamatan_overlay
-# call below) because the GADM coastline does not match the basemap.
+# dry fill and the tier fills alike. Kecamatan boundaries (dark, thicker,
+# dissolved from the kelurahan polygons so they sit exactly on village
+# edges) are drawn on top: kelurahan-only lines are hard to read.
+# They were removed 11 Dec 2026 when this map still had a satellite
+# basemap whose coastline clashed with GADM; the map is basemap-free
+# since 13 Dec 2026, so the clash is gone (Satriyo, 13 Dec 2026).
 POLYGON_EDGE_COLOR = "#9AA3AB"
 # Unmonitored villages are hatched, not hollow: the cone-of-silence pair
 # (Tritih Lor, Sumingkir, right at the radar) read as a black block when
@@ -250,7 +253,7 @@ def plot_village_rain_map(json_path, output_path):
     # to ~1.3 km inland of the Esri shoreline on the west coast, so the
     # lines read as wrong against the basemap. Labels (with dots) stay.
     add_kecamatan_overlay(
-        map_ax, dark_labels=True, boundaries_from_kelurahan=True, show_boundaries=False
+        map_ax, dark_labels=True, boundaries_from_kelurahan=True
     )
     add_map_guides(map_ax, RADAR_LON, RADAR_LAT, show_range_ring_labels=False)
     add_osm_attribution(map_ax)
