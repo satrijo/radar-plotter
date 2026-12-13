@@ -109,20 +109,20 @@ def test_village_stats_fine_counting_and_area_gate():
     assert stats["raining"] is True
     assert stats["centroid_fallback_used"] is False
 
-    # Large village (20x25 = 500 > 400 obs cells) needs >= 0.5 km^2 (200 fine cells).
+    # Large village (20x25 = 500 > 400 obs cells) needs >= 0.25 km^2 (100 fine cells).
     field2 = np.full((30, 30), 10.0, dtype=float)
-    field2[0:10, 0:20] = 36.0  # exactly 200 cells -> 0.5 km^2 -> raining
+    field2[0:10, 0:10] = 36.0  # exactly 100 cells -> 0.25 km^2 -> raining
     poly_large = _cell_range_polygon(x_km, y_km, 0, 19, 0, 24)
     stats_pass = village_stats(poly_large, field2, x_km, y_km, RADAR_LON, RADAR_LAT)
     assert stats_pass["n_obs"] == 500
-    assert stats_pass["n_rain"] == 200
+    assert stats_pass["n_rain"] == 100
     assert stats_pass["raining"] is True
     assert stats_pass["category"] == "lebat"
 
-    # Drop 1 raining cell -> 199 cells = 0.4975 km^2 < 0.5 km^2 -> NOT raining.
+    # Drop 1 raining cell -> 99 cells = 0.2475 km^2 < 0.25 km^2 -> NOT raining.
     field2[0, 0] = 10.0
     stats_fail = village_stats(poly_large, field2, x_km, y_km, RADAR_LON, RADAR_LAT)
-    assert stats_fail["n_rain"] == 199
+    assert stats_fail["n_rain"] == 99
     assert stats_fail["raining"] is False
     assert stats_fail["category"] == "tidak hujan"
 
@@ -481,7 +481,7 @@ def test_strong_core_or_clause_slarang_case():
     poly = _cell_range_polygon(x_km, y_km, 0, 19, 0, 24)
 
     # (a) Slarang case: 100 cells at 44.6 dBZ (one full 0.5 km block) + 50 cells
-    # at 30 dBZ -> n_rain = 150 (0.375 km2 < 0.5 km2), core 44.6 -> raining.
+    # at 30 dBZ -> n_rain = 150 (0.375 km2 >= 0.25 km2), core 44.6 -> raining.
     field = np.full((30, 30), 10.0, dtype=float)
     field[0:10, 0:10] = 44.6
     field[0:5, 10:20] = 30.0
@@ -502,13 +502,13 @@ def test_strong_core_or_clause_slarang_case():
     assert stats2["raining"] is False
     assert stats2["category"] == "tidak hujan"
 
-    # (c) 150 raining cells but core 38.0 (< 40.0 strong-core) -> NOT raining.
+    # (c) 90 raining cells (0.225 km2 < 0.25) and core 38.0 (< 40.0
+    # strong-core) -> NOT raining.
     field3 = np.full((30, 30), 10.0, dtype=float)
-    field3[0:10, 0:10] = 38.0
-    field3[0:5, 10:20] = 30.0
+    field3[0:9, 0:10] = 38.0
     stats3 = village_stats(poly, field3, x_km, y_km, RADAR_LON, RADAR_LAT)
-    assert stats3["n_rain"] == 150
-    assert stats3["core_dbz"] == pytest.approx(38.0)
+    assert stats3["n_rain"] == 90
+    assert stats3["core_dbz"] == pytest.approx(37.54, abs=0.05)
     assert stats3["raining"] is False
     assert stats3["category"] == "tidak hujan"
 

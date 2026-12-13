@@ -20,7 +20,7 @@ Method summary (v2):
   Primadi et al. 2026, are 0.05-0.72 mm/h, far below the old 23 dBZ
   = 1 mm/h Marshall-Palmer gate that missed light rain, e.g.
   Bancarkembar 13 Dec 2026 16:20 WIB core 22.8 dBZ):
-  ``rain_area_km2 >= 0.5`` OR (``n_obs <= 400`` and
+  ``rain_area_km2 >= 0.25`` OR (``n_obs <= 400`` and
   ``coverage >= 0.25``) OR (``core_dbz >= 40`` and ``rain_area_km2 >= 0.25``),
   and always ``core_dbz >= rain_dbz`` so a displayed category can never
   contradict the 20/32/36/40 tier scale.
@@ -65,9 +65,12 @@ STRONG_CORE_DBZ = 40.0
 STRONG_CORE_MIN_AREA_KM2 = 0.25
 # Native CAPPI pixel area: 0.05 km x 0.05 km = 0.0025 km^2 (per PROBE.md).
 FINE_CELL_AREA_KM2 = 0.0025
-# Raining area/coverage gate (per v2 spec): >= 0.5 km^2 (200 fine cells), or
-# >= 25% coverage for small villages <= 400 observable fine cells (<= 1.0 km^2).
-RAIN_MIN_AREA_KM2 = 0.5
+# Raining area/coverage gate: >= 0.25 km^2 (100 fine cells = one 0.5 km
+# core block), or >= 25% coverage for small villages <= 400 observable
+# fine cells (<= 1.0 km^2). Loosened from 0.5 km^2 on 13 Dec 2026:
+# villages are small (Bancarkembar observable area 1.33 km^2), so the old
+# gate demanded ~40% of the village under rain before counting it.
+RAIN_MIN_AREA_KM2 = 0.25
 SMALL_VILLAGE_MAX_OBS_CELLS = 400
 SMALL_VILLAGE_MIN_COVERAGE = 0.25
 
@@ -651,7 +654,7 @@ def format_whatsapp_report(
     header = (
         "Hujan teramati radar Cilacap (CAPPI 1,5 km)\n"
         f"Scan {scan_label}\n"
-        f"Metode: ambang >= {thresh_str} dBZ; gerbang luas >= 0,5 km² "
+        f"Metode: ambang >= {thresh_str} dBZ; gerbang luas >= 0,25 km² "
         "(atau cakupan >= 25% untuk kelurahan <= 1 km², "
         "atau inti >= 40 dBZ seluas >= 0,25 km²). "
         "Kategori dari inti 0,5 km (core dBZ: 20/32/36/40 = ringan/sedang/lebat/sangat lebat), "

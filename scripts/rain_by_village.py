@@ -39,7 +39,7 @@ Output JSON schema (``rain_by_village_<stem>.json``):
         - ``category`` (str): BMKG-aligned tier on ``core_dbz`` (20/32/36/40 dBZ,
           Rosenfeld Tropical; recalibrated 13 Dec 2026),
           or ``"tidak hujan"`` when ``raining`` is False.
-        - ``raining`` (bool): True when ``rain_area_km2 >= 0.5`` OR
+        - ``raining`` (bool): True when ``rain_area_km2 >= 0.25`` OR
           (``n_obs <= 400`` and ``coverage >= 0.25``) OR
           (``core_dbz >= 40.0`` and ``rain_area_km2 >= 0.25``), and always
           ``core_dbz >= threshold``.
