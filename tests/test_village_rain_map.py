@@ -25,14 +25,14 @@ from radar_products.config import (
 
 def test_tier_thresholds():
     assert tier_for(None, True)[0] == "Tidak hujan"
-    assert tier_for(22.9, True)[0] == "Tidak hujan"
-    assert tier_for(23.0, True) == ("Ringan", "#2FA84F")
-    assert tier_for(33.9, True)[0] == "Ringan"
-    assert tier_for(34.0, True) == ("Sedang", "#FFC107")
-    assert tier_for(38.9, True)[0] == "Sedang"
-    assert tier_for(39.0, True) == ("Lebat", "#FF7A00")
-    assert tier_for(43.9, True)[0] == "Lebat"
-    assert tier_for(44.0, True) == ("Sangat lebat", "#E53935")
+    assert tier_for(19.9, True)[0] == "Tidak hujan"
+    assert tier_for(20.0, True) == ("Ringan", "#2FA84F")
+    assert tier_for(31.9, True)[0] == "Ringan"
+    assert tier_for(32.0, True) == ("Sedang", "#FFC107")
+    assert tier_for(35.9, True)[0] == "Sedang"
+    assert tier_for(36.0, True) == ("Lebat", "#FF7A00")
+    assert tier_for(39.9, True)[0] == "Lebat"
+    assert tier_for(40.0, True) == ("Sangat lebat", "#E53935")
     assert tier_for(49.9, True)[0] == "Sangat lebat"
     assert tier_for(50.0, True) == ("Ekstrem", "#8E24AA")
     assert tier_for(57.0, True)[0] == "Ekstrem"
@@ -52,7 +52,7 @@ def test_legend_entries_order_and_counts():
         "Tidak hujan", "Di luar pantauan",
     ]
     assert entries[0] == ("Ekstrem", "#8E24AA", "≥50 dBZ • 2")
-    assert entries[4] == ("Ringan", "#2FA84F", "≥23 dBZ • 5")
+    assert entries[4] == ("Ringan", "#2FA84F", "≥20 dBZ • 5")
     assert entries[5] == ("Tidak hujan", "#D5DBDB", "100 kelurahan")
     assert entries[6][2] == "tanpa data"
 

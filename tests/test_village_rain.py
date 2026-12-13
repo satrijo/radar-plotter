@@ -60,17 +60,17 @@ def _make_fine_axes(nx=30, ny=30, x0=10.0, y0=10.0, step=0.05):
 
 
 def test_rain_category_boundaries():
-    assert RAIN_DBZ_DEFAULT == 23.0
+    assert RAIN_DBZ_DEFAULT == 20.0
     assert rain_category(None) == "tidak hujan"
     assert rain_category(np.nan) == "tidak hujan"
-    assert rain_category(22.9) == "tidak hujan"
-    assert rain_category(23.0) == "ringan"
-    assert rain_category(33.9) == "ringan"
-    assert rain_category(34.0) == "sedang"
-    assert rain_category(38.9) == "sedang"
-    assert rain_category(39.0) == "lebat"
-    assert rain_category(43.9) == "lebat"
-    assert rain_category(44.0) == "sangat lebat"
+    assert rain_category(19.9) == "tidak hujan"
+    assert rain_category(20.0) == "ringan"
+    assert rain_category(31.9) == "ringan"
+    assert rain_category(32.0) == "sedang"
+    assert rain_category(35.9) == "sedang"
+    assert rain_category(36.0) == "lebat"
+    assert rain_category(39.9) == "lebat"
+    assert rain_category(40.0) == "sangat lebat"
 
 
 def test_coarsen_grid_centres():
@@ -105,7 +105,7 @@ def test_village_stats_fine_counting_and_area_gate():
     assert stats["coverage"] == pytest.approx(0.25)
     assert stats["max_dbz"] == pytest.approx(42.0)
     assert stats["core_dbz"] == pytest.approx(42.0)
-    assert stats["category"] == "lebat"
+    assert stats["category"] == "sangat lebat"
     assert stats["raining"] is True
     assert stats["centroid_fallback_used"] is False
 
@@ -117,7 +117,7 @@ def test_village_stats_fine_counting_and_area_gate():
     assert stats_pass["n_obs"] == 500
     assert stats_pass["n_rain"] == 200
     assert stats_pass["raining"] is True
-    assert stats_pass["category"] == "sedang"
+    assert stats_pass["category"] == "lebat"
 
     # Drop 1 raining cell -> 199 cells = 0.4975 km^2 < 0.5 km^2 -> NOT raining.
     field2[0, 0] = 10.0
@@ -188,7 +188,7 @@ def test_masked_array_and_partially_nan_blocks():
     expected_dbz = 10.0 * np.log10(5000.0)
     assert stats["core_dbz"] == pytest.approx(expected_dbz)
     assert stats["mean_dbz"] == pytest.approx(expected_dbz)
-    assert stats["category"] == "sedang"
+    assert stats["category"] == "lebat"
     assert stats["raining"] is True
 
 
@@ -379,7 +379,7 @@ def test_format_whatsapp_report_groups_by_kabupaten():
     ]
     text = format_whatsapp_report(rows, "10 Des 2026 10:00 UTC / 17:00 WIB")
     assert "2 kelurahan hujan dari 3 kelurahan teramati" in text
-    assert "Marshall-Palmer" in text
+    assert "Rosenfeld Tropical" in text
     assert "BMKG" in text
     assert "10 menit" in text
     assert "Sektor SE RFI (az 75–175°): 1 kelurahan hujan." in text
@@ -441,11 +441,11 @@ def test_format_whatsapp_report_no_category_number_contradiction():
     ]
     text = format_whatsapp_report(rows, "scan")
     assert "V1 (ringan 29,8, 50%)" in text
-    assert "V2 (ringan 33,9, 50%)" in text
-    assert "V3 (ringan 33,9, 50%)" in text
-    assert "V4 (sedang 38,9, 50%)" in text
+    assert "V2 (sedang 33,9, 50%)" in text
+    assert "V3 (sedang 34,0, 50%)" in text
+    assert "V4 (lebat 39,0, 50%)" in text
     assert "V5 (lebat 39,6, 50%)" in text
-    assert "V6 (lebat 43,9, 50%)" in text
+    assert "V6 (sangat lebat 44,0, 50%)" in text
     assert "V7 (sangat lebat 44,0, 50%)" in text
 
     # Every displayed (category, dBZ) pair must be mutually consistent.
@@ -472,7 +472,7 @@ def test_core_dbz_ignores_boundary_block_sliver():
     # The 1-cell sliver block (1 raining cell < 5) must not set core_dbz,
     # even though the strip holds 10 observable cells.
     assert stats["core_dbz"] == pytest.approx(30.0)
-    assert stats["category"] == "ringan"  # 30 dBZ is in the [23, 34) ringan tier
+    assert stats["category"] == "ringan"  # 30 dBZ is in the [20, 32) ringan tier
 
 
 def test_strong_core_or_clause_slarang_case():
@@ -502,22 +502,22 @@ def test_strong_core_or_clause_slarang_case():
     assert stats2["raining"] is False
     assert stats2["category"] == "tidak hujan"
 
-    # (c) 150 raining cells but core 42.0 (< 44.0) -> NOT raining.
+    # (c) 150 raining cells but core 38.0 (< 40.0 strong-core) -> NOT raining.
     field3 = np.full((30, 30), 10.0, dtype=float)
-    field3[0:10, 0:10] = 42.0
+    field3[0:10, 0:10] = 38.0
     field3[0:5, 10:20] = 30.0
     stats3 = village_stats(poly, field3, x_km, y_km, RADAR_LON, RADAR_LAT)
     assert stats3["n_rain"] == 150
-    assert stats3["core_dbz"] == pytest.approx(42.0)
+    assert stats3["core_dbz"] == pytest.approx(38.0)
     assert stats3["raining"] is False
     assert stats3["category"] == "tidak hujan"
 
 
-def test_patchy_sub23_core_never_prints_ringan():
+def test_patchy_sub20_core_never_prints_ringan():
     x_km, y_km = _make_fine_axes(nx=30, ny=30)
     # 20x20 village = 400 observable cells. Each of its four 10x10 blocks has
     # 25 cells at 24 dBZ (25% of the block) and 75 clear-air NaN cells (Z=0),
-    # so every block mean is ~17.98 dBZ and core_dbz < 23 dBZ.
+    # so every block mean is ~17.98 dBZ and core_dbz < 20 dBZ.
     field = np.full((30, 30), np.nan, dtype=float)
     for r0, c0 in ((0, 0), (0, 10), (10, 0), (10, 10)):
         field[r0:r0 + 5, c0:c0 + 5] = 24.0

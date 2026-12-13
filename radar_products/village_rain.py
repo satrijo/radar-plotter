@@ -15,16 +15,22 @@ Method summary (v2):
   grid (``0.0025 km^2`` per cell) only for candidate blocks overlapping the
   polygon. Tiny sub-0.25 km polygons with no coarse centre inside fall back to
   the single fine cell nearest the polygon centroid.
-- Raining gate at ``>= 23 dBZ`` (BMKG ringan = 1 mm/h under Marshall-Palmer
-  Z = 200 R^1.6): ``rain_area_km2 >= 0.5`` OR (``n_obs <= 400`` and
-  ``coverage >= 0.25``) OR (``core_dbz >= 44`` and ``rain_area_km2 >= 0.25``),
+- Raining gate at ``>= 20 dBZ`` (detection threshold recalibrated
+  13 Dec 2026: ROC-optimal rain thresholds in the Bima validation,
+  Primadi et al. 2026, are 0.05-0.72 mm/h, far below the old 23 dBZ
+  = 1 mm/h Marshall-Palmer gate that missed light rain, e.g.
+  Bancarkembar 13 Dec 2026 16:20 WIB core 22.8 dBZ):
+  ``rain_area_km2 >= 0.5`` OR (``n_obs <= 400`` and
+  ``coverage >= 0.25``) OR (``core_dbz >= 40`` and ``rain_area_km2 >= 0.25``),
   and always ``core_dbz >= rain_dbz`` so a displayed category can never
-  contradict the 23/34/39/44 tier scale.
+  contradict the 20/32/36/40 tier scale.
 - Category metric ``core_dbz`` is the maximum over 0.5 km (10x10 fine-cell)
   blocks inside the village of the block linear-Z mean (NaN observable cells
   treated as Z = 0; blocks with zero observable cells excluded). Categories on
-  ``core_dbz`` follow Marshall-Palmer BMKG hourly-equivalent tiers:
-  23 / 34 / 39 / 44 dBZ -> ringan / sedang / lebat / sangat lebat.
+  ``core_dbz`` follow Rosenfeld Tropical Z = 250 R^1.2 BMKG hourly-equivalent
+  tiers (recalibrated 13 Dec 2026; Marshall-Palmer underestimates tropical
+  convective rain, Fadhillah et al. 2026 Jakarta mean error -9.8 mm/h):
+  20 / 32 / 36 / 40 dBZ -> ringan / sedang / lebat / sangat lebat.
 """
 
 from collections import defaultdict
@@ -32,8 +38,10 @@ import math
 
 import numpy as np
 
-# BMKG ringan (1 mm/h) under Marshall-Palmer Z = 200 R^1.6 -> 23.01 dBZ.
-RAIN_DBZ_DEFAULT = 23.0
+# Detection gate 20 dBZ (~0.5 mm/h Rosenfeld Tropical). The old 23 dBZ
+# (1 mm/h Marshall-Palmer) gate missed observed light rain; Bima ROC
+# optima are 0.05-0.72 mm/h (Primadi et al. 2026). Area gate unchanged.
+RAIN_DBZ_DEFAULT = 20.0
 # Candidate-selection coarse grid: 5 * 0.05 km = 0.25 km (fine counts stay exact).
 COARSE_FACTOR_DEFAULT = 5
 # 0.5 km block size for core_dbz: 10 * 0.05 km = 0.5 km (per v2 spec).
@@ -49,10 +57,11 @@ CORE_BLOCK_FACTOR = 10
 # If no block qualifies (tiny villages), fall back to all blocks.
 CORE_BLOCK_MIN_OBS_CELLS = 10
 CORE_BLOCK_MIN_RAIN_CELLS = 5
-# Strong-core OR-clause: a >= 44 dBZ (BMKG sangat lebat) core over >= 0.25 km2
+# Strong-core OR-clause: a >= 40 dBZ (BMKG sangat lebat, Rosenfeld) core
+# over >= 0.25 km2
 # (100 fine cells = one full 0.5 km block) also counts as raining, so a real
 # convective core straddling a desa boundary does not vanish from the report.
-STRONG_CORE_DBZ = 44.0
+STRONG_CORE_DBZ = 40.0
 STRONG_CORE_MIN_AREA_KM2 = 0.25
 # Native CAPPI pixel area: 0.05 km x 0.05 km = 0.0025 km^2 (per PROBE.md).
 FINE_CELL_AREA_KM2 = 0.0025
@@ -70,13 +79,15 @@ SE_SECTOR_AZ_MAX = 175.0
 # 1 = COVERAGE_FLAG_FALLBACK_BELOW, 4 = COVERAGE_FLAG_FALLBACK_ABOVE_PCAPPI.
 FALLBACK_COVERAGE_FLAGS = (1, 4)
 
-# Reflectivity tiers calibrated to BMKG hourly equivalents (1 / 5 / 10 / 20 mm/h)
-# under Marshall-Palmer Z = 200 R^1.6 (23.0 / 34.2 / 39.0 / 43.8 dBZ -> spec tiers).
+# Reflectivity tiers calibrated to BMKG hourly equivalents (5 / 10 / 20 mm/h)
+# under Rosenfeld Tropical Z = 250 R^1.2 (32.4 / 36.0 / 39.6 dBZ -> spec
+# tiers 32 / 36 / 40); ringan starts at the 20 dBZ detection gate.
+# Recalibrated 13 Dec 2026 from Marshall-Palmer 23/34/39/44.
 CATEGORIES = (
-    (44.0, "sangat lebat"),
-    (39.0, "lebat"),
-    (34.0, "sedang"),
-    (23.0, "ringan"),
+    (40.0, "sangat lebat"),
+    (36.0, "lebat"),
+    (32.0, "sedang"),
+    (20.0, "ringan"),
 )
 
 KELURAHAN_FIELD = "NAME_4"
@@ -504,8 +515,8 @@ def village_stats(
         if category == "tidak hujan" and rain_dbz < CATEGORIES[-1][0]:
             # Only when the caller explicitly lowers the threshold below the
             # BMKG ringan tier: keep "ringan" for a gate-passing village whose
-            # core sits below the tier scale. Default runs (23.0 dBZ) can never
-            # print a category contradicting the 23/34/39/44 scale.
+            # core sits below the tier scale. Default runs (20.0 dBZ) can never
+            # print a category contradicting the 20/32/36/40 scale.
             category = "ringan"
     else:
         category = "tidak hujan"
@@ -642,9 +653,9 @@ def format_whatsapp_report(
         f"Scan {scan_label}\n"
         f"Metode: ambang >= {thresh_str} dBZ; gerbang luas >= 0,5 km² "
         "(atau cakupan >= 25% untuk kelurahan <= 1 km², "
-        "atau inti >= 44 dBZ seluas >= 0,25 km²). "
-        "Kategori dari inti 0,5 km (core dBZ: 23/34/39/44 = ringan/sedang/lebat/sangat lebat), "
-        "tingkat reflektivitas Marshall-Palmer (Z=200R^1,6) yang disetarakan dengan kelas "
+        "atau inti >= 40 dBZ seluas >= 0,25 km²). "
+        "Kategori dari inti 0,5 km (core dBZ: 20/32/36/40 = ringan/sedang/lebat/sangat lebat), "
+        "tingkat reflektivitas Rosenfeld Tropical (Z=250R^1,2) yang disetarakan dengan kelas "
         "curah hujan per jam BMKG untuk sapuan 10 menit — bukan curah hujan terukur (mm/jam).\n"
         f"{count_line}"
     )

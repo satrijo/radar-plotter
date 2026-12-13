@@ -89,10 +89,10 @@ LEGEND_SWATCH_WIDTH = 0.18
 # are handled separately below.
 TIERS = (
     (50.0, "Ekstrem", "#8E24AA"),
-    (44.0, "Sangat lebat", "#E53935"),
-    (39.0, "Lebat", "#FF7A00"),
-    (34.0, "Sedang", "#FFC107"),
-    (23.0, "Ringan", "#2FA84F"),
+    (40.0, "Sangat lebat", "#E53935"),
+    (36.0, "Lebat", "#FF7A00"),
+    (32.0, "Sedang", "#FFC107"),
+    (20.0, "Ringan", "#2FA84F"),
 )
 DRY_COLOR = "#D5DBDB"
 UNMONITORED_EDGE = "#9AA3AB"

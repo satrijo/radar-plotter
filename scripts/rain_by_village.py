@@ -36,11 +36,12 @@ Output JSON schema (``rain_by_village_<stem>.json``):
         - ``mean_dbz`` (float | null): Linear-Z mean over observable cells (NaN -> Z=0).
         - ``core_dbz`` (float | null): Max over 0.5 km (10x10) blocks of block linear-Z mean.
         - ``coverage`` (float): ``n_rain / n_obs``.
-        - ``category`` (str): BMKG-aligned tier on ``core_dbz`` (23/34/39/44 dBZ),
+        - ``category`` (str): BMKG-aligned tier on ``core_dbz`` (20/32/36/40 dBZ,
+          Rosenfeld Tropical; recalibrated 13 Dec 2026),
           or ``"tidak hujan"`` when ``raining`` is False.
         - ``raining`` (bool): True when ``rain_area_km2 >= 0.5`` OR
           (``n_obs <= 400`` and ``coverage >= 0.25``) OR
-          (``core_dbz >= 44.0`` and ``rain_area_km2 >= 0.25``), and always
+          (``core_dbz >= 40.0`` and ``rain_area_km2 >= 0.25``), and always
           ``core_dbz >= threshold``.
         - ``azimuth_deg`` (float): Compass azimuth [0, 360) of village centroid from radar.
         - ``range_km`` (float): Geodesic range (km) of village centroid from radar.
