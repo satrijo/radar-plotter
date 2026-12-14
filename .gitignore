@@ -40,3 +40,4 @@ cache/
 
 # Local monitoring state
 monitoring/
+.mirror-index.json
